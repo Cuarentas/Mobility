@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.26.18"
+APP_VERSION = "0.26.19"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -8278,20 +8278,60 @@ class App(ctk.CTk):
 
         mode = self.proxy_mode or "规则模式"
         rules = [{"action": "sniff"}]
+        # 国内常用域名（规则模式直连，减轻开代理后访问国内站变慢）
+        cn_suffix = [
+            ".cn", ".中国", ".公司", ".网络",
+            "baidu.com", "bdstatic.com", "qq.com", "weixin.qq.com", "gtimg.com",
+            "taobao.com", "alicdn.com", "alipay.com", "aliyun.com", "tmall.com",
+            "bilibili.com", "bilivideo.com", "hdslb.com",
+            "163.com", "126.com", "yeah.net",
+            "zhihu.com", "zhimg.com", "douyin.com", "bytedance.com", "toutiao.com",
+            "jd.com", "360buyimg.com", "mi.com", "xiaomi.com",
+            "weibo.com", "sina.com.cn", "sohu.com", "iqiyi.com", "youku.com",
+            "csdn.net", "oschina.net", "gitee.com",
+            "microsoft.com", "windows.com", "live.com", "office.com",
+            "apple.com", "icloud.com", "mzstatic.com",
+        ]
+        cn_keyword = [
+            "baidu", "tencent", "weixin", "alipay", "taobao", "aliyun",
+            "bilibili", "bytedance", "douyin", "zhihu", "xiaomi", "huawei",
+        ]
         if "全局" in mode:
             final = "proxy"
         elif "直连" in mode:
             final = "direct"
         else:
             rules.append({"ip_is_private": True, "outbound": "direct"})
-            rules.append({
-                "domain_suffix": [".cn", ".中国", "baidu.com", "qq.com", "weixin.qq.com",
-                                  "taobao.com", "alipay.com", "bilibili.com", "163.com"],
-                "outbound": "direct",
-            })
+            rules.append({"domain_suffix": cn_suffix, "outbound": "direct"})
+            rules.append({"domain_keyword": cn_keyword, "outbound": "direct"})
+            # 用户自定义直连/代理
+            try:
+                extra_d = []
+                for line in (getattr(self, "routing_extra_direct", "") or "").replace(",", "\n").splitlines():
+                    d = line.strip().lstrip("*").lstrip(".")
+                    if d:
+                        extra_d.append(d)
+                if extra_d:
+                    rules.append({"domain_suffix": extra_d, "outbound": "direct"})
+                extra_p = []
+                for line in (getattr(self, "routing_extra_proxy", "") or "").replace(",", "\n").splitlines():
+                    d = line.strip().lstrip("*").lstrip(".")
+                    if d:
+                        extra_p.append(d)
+                if extra_p:
+                    rules.append({"domain_suffix": extra_p, "outbound": "proxy"})
+            except Exception:
+                pass
             final = "proxy"
 
-        # sing-box 1.12+：本地 DNS 不能 detour 到 direct（会报 empty direct outbound）
+        # sing-box 1.12+：本地 DNS 不能 detour 到 direct
+        # 国内域名强制走本地 DNS，避免解析被代理拖慢
+        dns_rules = []
+        if "全局" not in mode and "直连" not in mode:
+            dns_rules = [
+                {"domain_suffix": cn_suffix, "server": "dns-local"},
+                {"domain_keyword": cn_keyword, "server": "dns-local"},
+            ]
         cfg = {
             "log": {"level": "info", "timestamp": True},
             "dns": {
@@ -8299,6 +8339,7 @@ class App(ctk.CTk):
                     {"type": "udp", "tag": "dns-local", "server": "223.5.5.5"},
                     {"type": "udp", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"},
                 ],
+                "rules": dns_rules,
                 "final": "dns-local",
                 "strategy": "prefer_ipv4",
             },
