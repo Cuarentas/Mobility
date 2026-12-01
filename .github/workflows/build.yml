@@ -303,11 +303,7 @@ jobs:
           $readme2 = [System.IO.File]::ReadAllText((Resolve-Path "README.md").Path)
           $readme2 = [regex]::Replace($readme2, 'badge/release-v[0-9]+\.[0-9]+\.[0-9]+', ("badge/release-v{0}" -f $verNum))
           $readme2 = [regex]::Replace($readme2, 'release-v[0-9]+\.[0-9]+\.[0-9]+-orange', ("release-v{0}-orange" -f $verNum))
-          $readme2 = [regex]::Replace($readme2, 'v[0-9]+\.[0-9]+\.[0-9]+', $verTag, 1)  # 首处版本文案
-          # shields 动态徽章无需改；再加一行明确版本
-          if ($readme2 -notmatch [regex]::Escape("release-$verTag") -and $readme2 -notmatch [regex]::Escape("release-v$verNum")) {
-            $readme2 = $readme2 -replace '\*\*Windows', ("![release](https://img.shields.io/badge/release-v{0}-orange?style=flat-square) `n`n**Windows" -f $verNum)
-          }
+          # 不再额外插入徽章，避免与模板中已有徽章重复
           [System.IO.File]::WriteAllText((Resolve-Path "README.md").Path, $readme2, [System.Text.UTF8Encoding]::new($false))
           Write-Host "README.md 已同步版本 $verTag"
           echo "readme_changed=true" >> $env:GITHUB_OUTPUT
@@ -368,32 +364,27 @@ jobs:
           $verTag = "${{ env.VERSION }}"
           if ([string]::IsNullOrWhiteSpace($verTag)) { $verTag = "${{ github.ref_name }}" }
           $verNum = $verTag.TrimStart('v')
-          Write-Host "Sync README badge to v$verNum"
           $path = "README.md"
-          if (-not (Test-Path $path)) {
-            $line = '# Mobility' + [Environment]::NewLine + [Environment]::NewLine + ('[![release](https://img.shields.io/badge/release-v{0}-orange?style=flat-square)](../../releases/latest)' -f $verNum) + [Environment]::NewLine
-            [System.IO.File]::WriteAllText($path, $line, [System.Text.UTF8Encoding]::new($false))
-          }
+          if (-not (Test-Path $path)) { return }
           $txt = [System.IO.File]::ReadAllText((Resolve-Path $path).Path)
-          # 删除所有独立的 release 徽章行（含错误插入在标题下的那一行）
-          $txt = [regex]::Replace($txt, '(?m)^\s*\[?!\[release\]\([^\)]*release-v[0-9.]+[^\)]*\)\]?(\([^\)]*\))?\s*\r?\n', '')
-          $txt = [regex]::Replace($txt, '(?m)^\s*!\[release\]\([^\)]*release-v[0-9.]+[^\)]*\)\s*\r?\n', '')
-          # 统一替换 shields 中的版本号
-          $txt = [regex]::Replace($txt, 'badge/release-v[0-9]+\.[0-9]+\.[0-9]+', ('badge/release-v{0}' -f $verNum))
-          $txt = [regex]::Replace($txt, 'release-v[0-9]+\.[0-9]+\.[0-9]+-orange', ('release-v{0}-orange' -f $verNum))
-          # 若徽章行不存在，在「Windows 便携版」标题下插入唯一一行
-          if ($txt -notmatch ('badge/release-v{0}' -f [regex]::Escape($verNum))) {
-            $badgeLine = ('[![release](https://img.shields.io/badge/release-v{0}-orange?style=flat-square)](../../releases/latest) [![Downloads](https://img.shields.io/github/downloads/Cuarentas/Mobility/latest/total?style=flat-square)](../../releases/latest) [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)' -f $verNum)
-            if ($txt -match 'Windows 便携版') {
-              $txt = [regex]::Replace($txt, '(\*\*Windows 便携版[^\*]*\*\*)', ('$1' + [Environment]::NewLine + [Environment]::NewLine + $badgeLine), 1)
-            } elseif ($txt -match '# Mobility') {
-              $txt = [regex]::Replace($txt, '# Mobility', ('# Mobility' + [Environment]::NewLine + [Environment]::NewLine + $badgeLine), 1)
-            } else {
-              $txt = $badgeLine + [Environment]::NewLine + [Environment]::NewLine + $txt
-            }
+          # 去掉所有 release / downloads / license 徽章行，稍后只写一行
+          $txt = [regex]::Replace($txt, '(?m)^[ \t]*\[?!?\[[^\]]*release[^\]]*\]\([^\)]*\)\]?(\([^\)]*\))?[ \t]*\r?\n', '')
+          $txt = [regex]::Replace($txt, '(?m)^[ \t]*\[?!?\[[^\]]*downloads[^\]]*\]\([^\)]*\)\]?(\([^\)]*\))?[ \t]*\r?\n', '')
+          $txt = [regex]::Replace($txt, '(?m)^[ \t]*\[?!?\[[^\]]*license[^\]]*\]\([^\)]*\)\]?(\([^\)]*\))?[ \t]*\r?\n', '')
+          $txt = [regex]::Replace($txt, '(?m)^[ \t]*!?\[[^\]]*release[^\]]*\]\([^\)]*\)[ \t]*\r?\n', '')
+          # 连续空行压缩
+          $txt = [regex]::Replace($txt, '(\r?\n){3,}', [Environment]::NewLine + [Environment]::NewLine)
+          $badge = ('[![release](https://img.shields.io/badge/release-v{0}-orange?style=flat-square)](../../releases/latest) [![Downloads](https://img.shields.io/github/downloads/Cuarentas/Mobility/latest/total?style=flat-square)](../../releases/latest) [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)' -f $verNum)
+          if ($txt -match 'Windows 便携版') {
+            $txt = [regex]::Replace($txt, '(\*\*Windows 便携版[^\*\r\n]*\*\*)', ('$1' + [Environment]::NewLine + [Environment]::NewLine + $badge), 1)
+          } elseif ($txt -match '# Mobility') {
+            $txt = [regex]::Replace($txt, '# Mobility', ('# Mobility' + [Environment]::NewLine + [Environment]::NewLine + $badge), 1)
+          } else {
+            $txt = $badge + [Environment]::NewLine + [Environment]::NewLine + $txt
           }
           [System.IO.File]::WriteAllText((Resolve-Path $path).Path, $txt, [System.Text.UTF8Encoding]::new($false))
-          Select-String -Path $path -Pattern 'release-v' | Select-Object -First 8 | ForEach-Object { $_.Line }
+          Write-Host "README badges normalized to single row v$verNum"
+          Select-String -Path $path -Pattern 'badge/release|Downloads|license-MIT' | Select-Object -First 6 | ForEach-Object { $_.Line.Trim() }
 
       - name: Commit README version badge
         shell: pwsh
