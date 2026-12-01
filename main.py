@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.26.16"
+APP_VERSION = "0.26.17"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1667,7 +1667,7 @@ class App(ctk.CTk):
                                              text_color=("gray40", "gray60"))
         self.node_count_label.pack(anchor="w", padx=10)
 
-        self.node_list = ctk.CTkScrollableFrame(left, height=320)
+        self.node_list = ctk.CTkScrollableFrame(left, height=400)
         self.node_list.pack(fill="both", expand=True, padx=6, pady=(0, 8))
         self._node_buttons = []
         self._selected_label = None
@@ -1818,7 +1818,7 @@ class App(ctk.CTk):
         self.log_filter_entry.bind("<KeyRelease>", lambda e: self.apply_log_filter())
         ctk.CTkButton(log_tools, text="复制", width=48, height=26, command=self.copy_log).pack(side="left", padx=2)
         ctk.CTkButton(log_tools, text="清空", width=48, height=26, fg_color="#DC2626", command=self.clear_log).pack(side="left", padx=2)
-        self.log_box = ctk.CTkTextbox(log_frame, height=200, font=("Consolas", 11))
+        self.log_box = ctk.CTkTextbox(log_frame, height=130, font=("Consolas", 11))
         self.log_box.pack(fill="x", expand=False, pady=4)
         self._log_lines = []
         self._log_autoscroll = True
@@ -8293,9 +8293,10 @@ class App(ctk.CTk):
             "log": {"level": "info", "timestamp": True},
             "dns": {
                 "servers": [
-                    {"type": "udp", "server": "223.5.5.5", "detour": "direct"},
-                    {"type": "udp", "server": "1.1.1.1", "detour": "proxy"},
+                    {"type": "udp", "tag": "dns-local", "server": "223.5.5.5", "detour": "direct"},
+                    {"type": "udp", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"},
                 ],
+                "final": "dns-local",
                 "strategy": "prefer_ipv4",
             },
             "inbounds": inbounds,
@@ -8305,6 +8306,7 @@ class App(ctk.CTk):
             ],
             "route": {
                 "auto_detect_interface": True,
+                "default_domain_resolver": "dns-local",
                 "final": final,
                 "rules": rules,
             },
