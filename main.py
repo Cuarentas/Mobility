@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.26.12"
+APP_VERSION = "0.26.13"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1813,8 +1813,8 @@ class App(ctk.CTk):
         self.log_filter_entry.bind("<KeyRelease>", lambda e: self.apply_log_filter())
         ctk.CTkButton(log_tools, text="复制", width=48, height=26, command=self.copy_log).pack(side="left", padx=2)
         ctk.CTkButton(log_tools, text="清空", width=48, height=26, fg_color="#DC2626", command=self.clear_log).pack(side="left", padx=2)
-        self.log_box = ctk.CTkTextbox(log_frame, height=340, font=("Consolas", 11))
-        self.log_box.pack(fill="x", pady=4)
+        self.log_box = ctk.CTkTextbox(log_frame, height=380, font=("Consolas", 11))
+        self.log_box.pack(fill="both", expand=True, pady=4)
         self._log_lines = []
         self._log_autoscroll = True
         try:
@@ -4097,6 +4097,30 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
+    def _ui_log_allowed(self, line: str) -> bool:
+        """界面日志只保留启停与警告/错误。"""
+        s = (line or "").strip()
+        if not s:
+            return False
+        low = s.lower()
+        # 警告 / 错误
+        for k in (
+            "失败", "错误", "异常", "警告", "error", "exception", "traceback",
+            "warning", "warn]", "[warn", "fatal", "critical", "denied", "崩溃",
+            "无法", "超时", "timeout", "failed",
+        ):
+            if k in low:
+                return True
+        # 启动 / 停止
+        for k in (
+            "开始启动", "代理已启动", "代理已停止", "已停止", "正在启动",
+            "start", "stop", "系统代理已还原", "系统代理已设置",
+            "已最小化到系统托盘", "mobility 已启动",
+        ):
+            if k in low:
+                return True
+        return False
+
     def log(self, msg: str):
         """写界面日志（带颜色）+ logs/mobility.log。"""
         try:
@@ -4119,6 +4143,9 @@ class App(ctk.CTk):
             if len(self._log_lines) > 2000:
                 self._log_lines = self._log_lines[-1200:]
             if not hasattr(self, "log_box"):
+                return
+            # 界面只显示启停与警告/错误；完整日志仍写入 logs/mobility.log
+            if not self._ui_log_allowed(line):
                 return
 
             def _ui():
