@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.26.19"
+APP_VERSION = "0.26.20"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -8239,6 +8239,8 @@ class App(ctk.CTk):
                 "tag": "mixed-in",
                 "listen": "127.0.0.1",
                 "listen_port": int(http_port),
+                "sniff": True,
+                "sniff_override_destination": True,
             }
         ]
         # SOCKS 单独端口（与界面 SOCKS 一致）
@@ -8248,6 +8250,8 @@ class App(ctk.CTk):
                 "tag": "socks-in",
                 "listen": "127.0.0.1",
                 "listen_port": int(socks_port),
+                "sniff": True,
+                "sniff_override_destination": True,
             })
 
         if enable_tun:
@@ -8278,33 +8282,57 @@ class App(ctk.CTk):
 
         mode = self.proxy_mode or "规则模式"
         rules = [{"action": "sniff"}]
-        # 国内常用域名（规则模式直连，减轻开代理后访问国内站变慢）
+        # 国内直连：优先 rule-set（geosite/geoip），再辅以常见域名兜底
         cn_suffix = [
             ".cn", ".中国", ".公司", ".网络",
-            "baidu.com", "bdstatic.com", "qq.com", "weixin.qq.com", "gtimg.com",
-            "taobao.com", "alicdn.com", "alipay.com", "aliyun.com", "tmall.com",
+            "baidu.com", "bdstatic.com", "so.com", "360.cn", "360.com", "qhimg.com",
+            "qq.com", "weixin.qq.com", "gtimg.com", "qcloud.com", "tencent.com",
+            "taobao.com", "alicdn.com", "alipay.com", "aliyun.com", "tmall.com", "alibaba.com",
             "bilibili.com", "bilivideo.com", "hdslb.com",
-            "163.com", "126.com", "yeah.net",
-            "zhihu.com", "zhimg.com", "douyin.com", "bytedance.com", "toutiao.com",
-            "jd.com", "360buyimg.com", "mi.com", "xiaomi.com",
-            "weibo.com", "sina.com.cn", "sohu.com", "iqiyi.com", "youku.com",
-            "csdn.net", "oschina.net", "gitee.com",
-            "microsoft.com", "windows.com", "live.com", "office.com",
+            "163.com", "126.com", "yeah.net", "netease.com",
+            "zhihu.com", "zhimg.com", "douyin.com", "bytedance.com", "toutiao.com", "ixigua.com",
+            "jd.com", "360buyimg.com", "mi.com", "xiaomi.com", "huawei.com", "harmonyos.com",
+            "weibo.com", "sina.com.cn", "sina.com", "sohu.com", "iqiyi.com", "youku.com",
+            "ifeng.com", "cctv.com", "xinhuanet.com", "people.com.cn",
+            "csdn.net", "oschina.net", "gitee.com", "cnblogs.com",
+            "microsoft.com", "windows.com", "live.com", "office.com", "msn.com",
             "apple.com", "icloud.com", "mzstatic.com",
+            "douban.com", "smzdm.com", "pinduoduo.com", "meituan.com", "dianping.com",
+            "kuaishou.com", "yy.com", "huya.com", "douyu.com",
         ]
         cn_keyword = [
-            "baidu", "tencent", "weixin", "alipay", "taobao", "aliyun",
+            "baidu", "tencent", "weixin", "alipay", "taobao", "aliyun", "alibaba",
             "bilibili", "bytedance", "douyin", "zhihu", "xiaomi", "huawei",
+            "ifeng", "xinhua", "people", "cctv", "netease",
         ]
+        rule_sets = []
         if "全局" in mode:
             final = "proxy"
         elif "直连" in mode:
             final = "direct"
         else:
             rules.append({"ip_is_private": True, "outbound": "direct"})
+            # 远程 rule-set（首次会直连下载并缓存；失败也不影响下方域名兜底）
+            rule_sets = [
+                {
+                    "tag": "geosite-cn",
+                    "type": "remote",
+                    "format": "binary",
+                    "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
+                    "download_detour": "direct",
+                },
+                {
+                    "tag": "geoip-cn",
+                    "type": "remote",
+                    "format": "binary",
+                    "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
+                    "download_detour": "direct",
+                },
+            ]
+            rules.append({"rule_set": "geosite-cn", "outbound": "direct"})
+            rules.append({"rule_set": "geoip-cn", "outbound": "direct"})
             rules.append({"domain_suffix": cn_suffix, "outbound": "direct"})
             rules.append({"domain_keyword": cn_keyword, "outbound": "direct"})
-            # 用户自定义直连/代理
             try:
                 extra_d = []
                 for line in (getattr(self, "routing_extra_direct", "") or "").replace(",", "\n").splitlines():
@@ -8324,11 +8352,10 @@ class App(ctk.CTk):
                 pass
             final = "proxy"
 
-        # sing-box 1.12+：本地 DNS 不能 detour 到 direct
-        # 国内域名强制走本地 DNS，避免解析被代理拖慢
         dns_rules = []
         if "全局" not in mode and "直连" not in mode:
             dns_rules = [
+                {"rule_set": "geosite-cn", "server": "dns-local"},
                 {"domain_suffix": cn_suffix, "server": "dns-local"},
                 {"domain_keyword": cn_keyword, "server": "dns-local"},
             ]
@@ -8337,6 +8364,7 @@ class App(ctk.CTk):
             "dns": {
                 "servers": [
                     {"type": "udp", "tag": "dns-local", "server": "223.5.5.5"},
+                    {"type": "local", "tag": "dns-system"},
                     {"type": "udp", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"},
                 ],
                 "rules": dns_rules,
@@ -8356,6 +8384,10 @@ class App(ctk.CTk):
                 "rules": rules,
             },
         }
+        if rule_sets:
+            cfg["route"]["rule_set"] = rule_sets
+            cfg["dns"]["rules"] = dns_rules
+
         path = self.core_dir / "singbox-full.json"
         with open(path, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2, ensure_ascii=False)
