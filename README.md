@@ -2,7 +2,7 @@
 
 # Mobility
 
-![release](https://img.shields.io/badge/release-v0.26.11-orange?style=flat-square) 
+![release](https://img.shields.io/badge/release-v0.26.12-orange?style=flat-square) 
 
 **Windows 便携版 · 多核心代理客户端**
 
