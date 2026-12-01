@@ -4,8 +4,6 @@
 
 **Windows 便携版 · 多核心代理客户端**
 
-[![release](https://img.shields.io/badge/release-v0.26.13-orange?style=flat-square)](../../releases/latest) [![Downloads](https://img.shields.io/github/downloads/Cuarentas/Mobility/latest/total?style=flat-square)](../../releases/latest) [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
-
 [![Release](https://img.shields.io/github/v/release/Cuarentas/Mobility?style=flat-square)](../../releases)
 [![Downloads](https://img.shields.io/github/downloads/Cuarentas/Mobility/latest/total?style=flat-square)](../../releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
@@ -15,6 +13,7 @@
 [下载最新版](../../releases/latest) · [提交问题](../../issues/new/choose) · [贡献指南](CONTRIBUTING.md)
 
 </div>
+
 
 ---
 
