@@ -1,10 +1,9 @@
 <div align="center">
 
 # Mobility
-
-![release](https://img.shields.io/badge/release-v0.26.12-orange?style=flat-square) 
-
 **Windows 便携版 · 多核心代理客户端**
+
+[![release](https://img.shields.io/badge/release-v0.26.12-orange?style=flat-square)](../../releases/latest) [![Downloads](https://img.shields.io/github/downloads/Cuarentas/Mobility/latest/total?style=flat-square)](../../releases/latest) [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
 [![Release](https://img.shields.io/github/v/release/Cuarentas/Mobility?style=flat-square)](../../releases)
 [![Downloads](https://img.shields.io/github/downloads/Cuarentas/Mobility/latest/total?style=flat-square)](../../releases/latest)
