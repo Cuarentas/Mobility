@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.1"
+APP_VERSION = "0.27.2"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -5983,7 +5983,20 @@ class App(ctk.CTk):
 
             display = []
             groups, order = {}, []
+            # 收藏 key：已收藏节点只出现在「收藏节点」组，避免重复计数与双高亮
+            try:
+                favs = set(getattr(self, "favorite_keys", []) or [])
+            except Exception:
+                favs = set()
+            fav_nodes = []
             for n in self.nodes:
+                try:
+                    nk = node_key(n)
+                except Exception:
+                    nk = ""
+                if nk and nk in favs:
+                    fav_nodes.append(n)
+                    continue  # 不进入原分组
                 raw_g = (n.get("_group") or n.get("group") or n.get("sub") or "").strip() or "未分组"
                 is_local = raw_g.startswith("本地") or bool(n.get("from_local"))
                 if raw_g in ("未分组", "默认"):
@@ -6020,30 +6033,17 @@ class App(ctk.CTk):
             if resort:
                 for g in list(groups.keys()):
                     groups[g] = sorted(groups[g], key=_lat_key)
-            # 收藏节点虚拟分组（仅有收藏时显示，置顶）
-            try:
-                favs = set(getattr(self, "favorite_keys", []) or [])
-                if favs:
-                    fav_nodes = []
-                    for n in self.nodes:
-                        try:
-                            k = node_key(n)
-                        except Exception:
-                            k = ""
-                        if k and k in favs:
-                            fav_nodes.append(n)
-                    if fav_nodes:
-                        fav_nodes = sorted(
-                            fav_nodes,
-                            key=lambda n: (
-                                len(str(n.get("name") or "")),
-                                str(n.get("name") or ""),
-                            ),
-                        )
-                        groups["收藏节点"] = fav_nodes
-                        order = ["收藏节点"] + [g for g in order if g != "收藏节点"]
-            except Exception:
-                pass
+            # 收藏节点组：有收藏才显示；按名称字数→名称排序
+            if fav_nodes:
+                fav_nodes = sorted(
+                    fav_nodes,
+                    key=lambda n: (
+                        len(str(n.get("name") or "")),
+                        str(n.get("name") or ""),
+                    ),
+                )
+                groups["收藏节点"] = fav_nodes
+                order = ["收藏节点"] + [g for g in order if g != "收藏节点"]
 
             # 收藏 → 本地 → 在线 → 单节点
             try:
