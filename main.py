@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.26.13"
+APP_VERSION = "0.26.15"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1229,6 +1229,11 @@ def build_outbound(node: dict) -> dict:
                 tls["alpn"] = ["http/1.1", "h2"]
             stream["tlsSettings"] = tls
         elif security == "reality":
+            if network in ("ws", "websocket", "httpupgrade", "http"):
+                raise ValueError(
+                    "Xray 26 不再支持 REALITY + WebSocket（仅支持 RAW/XHTTP/gRPC）。"
+                    "请将核心设为自动或 sing-box 后重试。"
+                )
             stream["security"] = "reality"
             stream["realitySettings"] = {
                 "show": False,
@@ -1662,7 +1667,7 @@ class App(ctk.CTk):
                                              text_color=("gray40", "gray60"))
         self.node_count_label.pack(anchor="w", padx=10)
 
-        self.node_list = ctk.CTkScrollableFrame(left, height=220)
+        self.node_list = ctk.CTkScrollableFrame(left, height=160)
         self.node_list.pack(fill="both", expand=True, padx=6, pady=(0, 8))
         self._node_buttons = []
         self._selected_label = None
@@ -1813,12 +1818,20 @@ class App(ctk.CTk):
         self.log_filter_entry.bind("<KeyRelease>", lambda e: self.apply_log_filter())
         ctk.CTkButton(log_tools, text="复制", width=48, height=26, command=self.copy_log).pack(side="left", padx=2)
         ctk.CTkButton(log_tools, text="清空", width=48, height=26, fg_color="#DC2626", command=self.clear_log).pack(side="left", padx=2)
-        self.log_box = ctk.CTkTextbox(log_frame, height=380, font=("Consolas", 11))
-        self.log_box.pack(fill="both", expand=True, pady=4)
+        self.log_box = ctk.CTkTextbox(log_frame, height=260, font=("Consolas", 11))
+        self.log_box.pack(fill="x", expand=False, pady=4)
         self._log_lines = []
         self._log_autoscroll = True
         try:
             self._setup_log_tags()
+        except Exception:
+            pass
+        # 日志固定底部，避免被节点列表挤扁
+        try:
+            mid.pack_forget()
+            log_frame.pack_forget()
+            log_frame.pack(side="bottom", fill="x", pady=(4, 0))
+            mid.pack(fill="both", expand=True, pady=4)
         except Exception:
             pass
         self.log("Mobility 已启动")
@@ -2190,17 +2203,24 @@ class App(ctk.CTk):
         """按用户在「核心设置」中的映射选择核心。
         - 指定 Xray / sing-box / Mihomo：严格使用，不再改判
         - 选择「自动」：再按协议做推荐
+        - Xray 26+：REALITY 仅支持 RAW/XHTTP/gRPC，WS+REALITY 自动走 sing-box
         """
         proto = (node.get("protocol") or "").lower()
         if proto == "ss":
             proto = "shadowsocks"
         cmap = getattr(self, "core_map", None) or DEFAULT_CORE_MAP
         chosen = str(cmap.get(proto) or "自动").strip()
+        sec = (node.get("security") or node.get("tls") or "").lower()
+        net = (node.get("network") or "tcp").lower()
         # Hysteria2 / TUIC 仅 sing-box 可出站
         if proto in ("hysteria", "hysteria2", "hy2", "tuic"):
             return "sing-box"
         if proto in ("masque", "wireguard"):
             return "Mihomo"
+        # Reality + WS/HTTPUpgrade：Xray 26 已移除支持
+        if sec == "reality" and net in ("ws", "websocket", "httpupgrade", "http"):
+            if chosen in ("自动", "", "Xray"):
+                return "sing-box"
         if chosen in ("Xray", "sing-box", "Mihomo"):
             return chosen
         if proto in ("wireguard",):
@@ -4114,8 +4134,8 @@ class App(ctk.CTk):
         # 启动 / 停止
         for k in (
             "开始启动", "代理已启动", "代理已停止", "已停止", "正在启动",
-            "start", "stop", "系统代理已还原", "系统代理已设置",
-            "已最小化到系统托盘", "mobility 已启动",
+            "代理启动失败", "start", "stop", "系统代理已还原", "系统代理已设置",
+            "已最小化到系统托盘", "mobility 已启动", "已切换", "映射=",
         ):
             if k in low:
                 return True
