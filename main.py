@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.26.17"
+APP_VERSION = "0.26.18"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -7941,8 +7941,10 @@ class App(ctk.CTk):
             outbound["security"] = node.get("security") or "auto"
         elif proto == "vless":
             outbound["uuid"] = node.get("uuid") or ""
-            outbound["flow"] = node.get("flow") or ""
-            outbound["packet_encoding"] = ""
+            flow = (node.get("flow") or "").strip()
+            if flow:
+                outbound["flow"] = flow
+            outbound["packet_encoding"] = "xudp"
         elif proto == "shadowsocks":
             outbound["method"] = node.get("method") or "aes-256-gcm"
             outbound["password"] = node.get("password") or ""
@@ -8289,11 +8291,12 @@ class App(ctk.CTk):
             })
             final = "proxy"
 
+        # sing-box 1.12+：本地 DNS 不能 detour 到 direct（会报 empty direct outbound）
         cfg = {
             "log": {"level": "info", "timestamp": True},
             "dns": {
                 "servers": [
-                    {"type": "udp", "tag": "dns-local", "server": "223.5.5.5", "detour": "direct"},
+                    {"type": "udp", "tag": "dns-local", "server": "223.5.5.5"},
                     {"type": "udp", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"},
                 ],
                 "final": "dns-local",
@@ -8303,6 +8306,7 @@ class App(ctk.CTk):
             "outbounds": [
                 outbound,
                 {"type": "direct", "tag": "direct"},
+                {"type": "block", "tag": "block"},
             ],
             "route": {
                 "auto_detect_interface": True,
@@ -8413,6 +8417,13 @@ class App(ctk.CTk):
                     "route_exclude_address": excludes,
                 }
             ],
+            "dns": {
+                "servers": [
+                    {"type": "udp", "tag": "dns-local", "server": "223.5.5.5"},
+                ],
+                "final": "dns-local",
+                "strategy": "prefer_ipv4",
+            },
             "outbounds": [
                 {
                     "type": "socks",
@@ -8425,6 +8436,7 @@ class App(ctk.CTk):
             ],
             "route": {
                 "auto_detect_interface": True,
+                "default_domain_resolver": "dns-local",
                 "final": "proxy",
                 "rules": route_rules,
             },
