@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '新版本号（可留空，留空则自动在上一版补丁号 +1）'
+        description: '新版本号（可留空）。留空=补丁号+1（如 v0.26.9→v0.26.10）；大版本请手动填 v0.27.0 / v1.0.0'
         required: false
         default: ''
         type: string
@@ -43,6 +43,7 @@ jobs:
             [[ "$x" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ "$x" =~ ^[0-9]+\.[0-9]+$ ]]
           }
 
+          # 规则：日常构建只升补丁号（v0.26.9 → v0.26.10）；大版本由手动填写
           auto_bump() {
             local base="$1"
             base="$(echo "$base" | tr -d '[:space:]')"
@@ -68,11 +69,11 @@ jobs:
             [ -z "$cand" ] && continue
             is_semver "$cand" || continue
             num="${cand#v}"
-            # 简单数值比较 major*1e6+minor*1e3+patch
+            # 数值比较：major*1e8 + minor*1e4 + patch（补丁号可 >9，如 0.26.10）
             if [[ "$num" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-              n=$(( ${BASH_REMATCH[1]} * 1000000 + ${BASH_REMATCH[2]} * 1000 + ${BASH_REMATCH[3]} ))
+              n=$(( ${BASH_REMATCH[1]} * 100000000 + ${BASH_REMATCH[2]} * 10000 + ${BASH_REMATCH[3]} ))
             elif [[ "$num" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
-              n=$(( ${BASH_REMATCH[1]} * 1000000 + ${BASH_REMATCH[2]} * 1000 ))
+              n=$(( ${BASH_REMATCH[1]} * 100000000 + ${BASH_REMATCH[2]} * 10000 ))
             else
               continue
             fi
@@ -370,23 +371,29 @@ jobs:
           Write-Host "Sync README badge to v$verNum"
           $path = "README.md"
           if (-not (Test-Path $path)) {
-            $line = '# Mobility' + [Environment]::NewLine + [Environment]::NewLine + ('![release](https://img.shields.io/badge/release-v{0}-orange?style=flat-square)' -f $verNum) + [Environment]::NewLine
+            $line = '# Mobility' + [Environment]::NewLine + [Environment]::NewLine + ('[![release](https://img.shields.io/badge/release-v{0}-orange?style=flat-square)](../../releases/latest)' -f $verNum) + [Environment]::NewLine
             [System.IO.File]::WriteAllText($path, $line, [System.Text.UTF8Encoding]::new($false))
           }
           $txt = [System.IO.File]::ReadAllText((Resolve-Path $path).Path)
+          # 删除所有独立的 release 徽章行（含错误插入在标题下的那一行）
+          $txt = [regex]::Replace($txt, '(?m)^\s*\[?!\[release\]\([^\)]*release-v[0-9.]+[^\)]*\)\]?(\([^\)]*\))?\s*\r?\n', '')
+          $txt = [regex]::Replace($txt, '(?m)^\s*!\[release\]\([^\)]*release-v[0-9.]+[^\)]*\)\s*\r?\n', '')
+          # 统一替换 shields 中的版本号
           $txt = [regex]::Replace($txt, 'badge/release-v[0-9]+\.[0-9]+\.[0-9]+', ('badge/release-v{0}' -f $verNum))
           $txt = [regex]::Replace($txt, 'release-v[0-9]+\.[0-9]+\.[0-9]+-orange', ('release-v{0}-orange' -f $verNum))
-          $txt = [regex]::Replace($txt, 'https://img\.shields\.io/badge/release-v[0-9.]+[^)\s]*', ('https://img.shields.io/badge/release-v{0}-orange?style=flat-square' -f $verNum))
-          # 仅替换已有徽章，避免重复插入
-          if ($txt -notmatch ('release-v{0}' -f [regex]::Escape($verNum))) {
-            if ($txt -match 'badge/release-v') {
-              $txt = [regex]::Replace($txt, 'badge/release-v[0-9.]+', ('badge/release-v{0}' -f $verNum))
-            } elseif ($txt -match 'img\.shields\.io/badge/release') {
-              $txt = [regex]::Replace($txt, 'https://img\.shields\.io/badge/release-v[0-9.]+[^)\s]*', ('https://img.shields.io/badge/release-v{0}-orange?style=flat-square' -f $verNum))
+          # 若徽章行不存在，在「Windows 便携版」标题下插入唯一一行
+          if ($txt -notmatch ('badge/release-v{0}' -f [regex]::Escape($verNum))) {
+            $badgeLine = ('[![release](https://img.shields.io/badge/release-v{0}-orange?style=flat-square)](../../releases/latest) [![Downloads](https://img.shields.io/github/downloads/Cuarentas/Mobility/latest/total?style=flat-square)](../../releases/latest) [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)' -f $verNum)
+            if ($txt -match 'Windows 便携版') {
+              $txt = [regex]::Replace($txt, '(\*\*Windows 便携版[^\*]*\*\*)', ('$1' + [Environment]::NewLine + [Environment]::NewLine + $badgeLine), 1)
+            } elseif ($txt -match '# Mobility') {
+              $txt = [regex]::Replace($txt, '# Mobility', ('# Mobility' + [Environment]::NewLine + [Environment]::NewLine + $badgeLine), 1)
+            } else {
+              $txt = $badgeLine + [Environment]::NewLine + [Environment]::NewLine + $txt
             }
           }
           [System.IO.File]::WriteAllText((Resolve-Path $path).Path, $txt, [System.Text.UTF8Encoding]::new($false))
-          Select-String -Path $path -Pattern 'release-v' | Select-Object -First 5 | ForEach-Object { $_.Line }
+          Select-String -Path $path -Pattern 'release-v' | Select-Object -First 8 | ForEach-Object { $_.Line }
 
       - name: Commit README version badge
         shell: pwsh
