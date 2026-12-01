@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.26.20"
+APP_VERSION = "0.26.21"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -5138,34 +5138,17 @@ class App(ctk.CTk):
                 self.attributes("-alpha", 0.95)
             except Exception:
                 pass
-            def _repaint(heavy=False):
+            def _repaint():
+                # 仅轻量重绘，禁止恢复时全量 refresh_node_list（会卡顿/黑屏）
                 try:
                     self.attributes("-alpha", 1.0)
                 except Exception:
                     pass
                 try:
                     self.update_idletasks()
-                    self.update()
                 except Exception:
                     pass
-                if heavy:
-                    # 黑屏时重建一次列表（仅恢复窗口时）
-                    try:
-                        self.refresh_node_list(keep_selection=True, resort=False)
-                    except Exception:
-                        try:
-                            self._paint_group_headers()
-                            self._paint_node_buttons()
-                        except Exception:
-                            pass
-                else:
-                    try:
-                        self._paint_group_headers()
-                        self._paint_node_buttons()
-                    except Exception:
-                        pass
-            self.after(30, lambda: _repaint(False))
-            self.after(180, lambda: _repaint(True))
+            self.after(40, _repaint)
         self.after(0, _do)
 
     def _ensure_speed_bar(self):
@@ -8233,14 +8216,13 @@ class App(ctk.CTk):
     def create_singbox_full_config(self, node: dict, socks_port: int, http_port: int, enable_tun: bool) -> Path:
         """sing-box 完整配置：mixed 入站 + 可选 TUN + 节点出站。"""
         outbound = self.node_to_singbox_outbound(node)
+        # sing-box 1.13+：嗅探请用 route.rules action=sniff，入站勿再写 sniff 字段
         inbounds = [
             {
                 "type": "mixed",
                 "tag": "mixed-in",
                 "listen": "127.0.0.1",
                 "listen_port": int(http_port),
-                "sniff": True,
-                "sniff_override_destination": True,
             }
         ]
         # SOCKS 单独端口（与界面 SOCKS 一致）
@@ -8250,8 +8232,6 @@ class App(ctk.CTk):
                 "tag": "socks-in",
                 "listen": "127.0.0.1",
                 "listen_port": int(socks_port),
-                "sniff": True,
-                "sniff_override_destination": True,
             })
 
         if enable_tun:
