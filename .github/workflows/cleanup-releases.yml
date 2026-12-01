@@ -7,7 +7,7 @@ on:
       keep:
         description: '保留最近多少个 Release（含 Latest）'
         required: true
-        default: '5'
+        default: '1'
         type: string
       delete_tags:
         description: '是否同时删除对应 git tag'
@@ -31,7 +31,7 @@ jobs:
       - name: Delete old releases (keep newest N)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          KEEP: ${{ github.event.inputs.keep || '5' }}
+          KEEP: ${{ github.event.inputs.keep || '1' }}
           DELETE_TAGS: ${{ github.event.inputs.delete_tags == true || github.event.inputs.delete_tags == 'true' || github.event_name == 'schedule' }}
         run: |
           set -euo pipefail
