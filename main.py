@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.26.21"
+APP_VERSION = "0.26.22"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -4118,26 +4118,36 @@ class App(ctk.CTk):
                 pass
 
     def _ui_log_allowed(self, line: str) -> bool:
-        """界面日志只保留启停与警告/错误。"""
+        """界面日志：仅代理启停 + 警告/错误（其它写入文件日志）。"""
         s = (line or "").strip()
         if not s:
             return False
         low = s.lower()
+        # 排除测速提示等噪声（即使含「超时」也不进界面）
+        if any(x in s for x in (
+            "测速", "进度 ", "优:", "已选择最低延迟", "解析到", "订阅",
+            "映射=", "实际核心", "配置文件", "出站", "VLESS 参数",
+            "代理模式已切换", "系统代理已设置", "系统代理状态",
+            "开始启动", "----------", "流量统计", "Stats API",
+            "已检测到", "正在拉取", "DNS 模式", "当前代理核心",
+        )):
+            # 但仍允许明确的失败/错误句
+            if not any(k in s for k in ("失败", "错误", "异常", "FATAL", "ERROR", "启动失败")):
+                return False
         # 警告 / 错误
         for k in (
             "失败", "错误", "异常", "警告", "error", "exception", "traceback",
-            "warning", "warn]", "[warn", "fatal", "critical", "denied", "崩溃",
-            "无法", "超时", "timeout", "failed",
+            "warning", "fatal", "critical", "denied", "崩溃", "failed", "FATAL", "ERROR",
         ):
             if k in low:
                 return True
-        # 启动 / 停止
+        # 仅保留明确的启停结果
         for k in (
-            "开始启动", "代理已启动", "代理已停止", "已停止", "正在启动",
-            "代理启动失败", "start", "stop", "系统代理已还原", "系统代理已设置",
-            "已最小化到系统托盘", "mobility 已启动", "已切换", "映射=",
+            "代理已启动", "代理已停止", "代理启动失败",
+            "系统代理已还原",
+            "Mobility 已启动",
         ):
-            if k in low:
+            if k in s:
                 return True
         return False
 
