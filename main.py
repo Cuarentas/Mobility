@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.26.11"
+APP_VERSION = "0.26.12"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1136,9 +1136,8 @@ def build_ws_settings(node: dict, sni: str = "") -> dict:
                 max_early = 0
     ws = {"path": path}
     if host_header:
-        # Xray 新版优先独立 host；同时带 headers 以兼容旧核心
+        # Xray 26：只用独立 host，避免 headers.Host 弃用警告与冲突
         ws["host"] = host_header
-        ws["headers"] = {"Host": host_header}
     if max_early > 0 and not has_ed_in_path:
         ws["maxEarlyData"] = max_early
         ws["earlyDataHeaderName"] = "Sec-WebSocket-Protocol"
@@ -1208,6 +1207,14 @@ def build_outbound(node: dict) -> dict:
 
         sni = (node.get("sni") or node.get("host") or node.get("address") or "")
         fp = (node.get("fp") or "chrome") or "chrome"
+        fp = str(fp).strip().lower()
+        if fp in ("", "none", "0"):
+            fp = "chrome"
+        # 兼容常见别名
+        _fp_alias = {"qq": "qq", "ios": "ios", "android": "android", "random": "random", "randomized": "randomized"}
+        if fp not in ("chrome", "firefox", "safari", "edge", "ios", "android", "360", "qq", "random", "randomized"):
+            fp = "chrome"
+
 
         if security == "tls":
             stream["security"] = "tls"
@@ -1218,9 +1225,8 @@ def build_outbound(node: dict) -> dict:
                     tls["alpn"] = [x.strip() for x in alpn.split(",") if x.strip()]
                 elif isinstance(alpn, list):
                     tls["alpn"] = list(alpn)
-            elif network in ("ws", "httpupgrade", "xhttp"):
-                # WS 场景默认 http/1.1，避免部分 CDN 对 h2 握手异常
-                tls["alpn"] = ["http/1.1"]
+            elif network in ("ws", "httpupgrade"):
+                tls["alpn"] = ["http/1.1", "h2"]
             stream["tlsSettings"] = tls
         elif security == "reality":
             stream["security"] = "reality"
@@ -1286,7 +1292,8 @@ def build_outbound(node: dict) -> dict:
                     "address": str(node.get("address") or "").strip(),
                     "port": port_i,
                     "users": [user],
-                }]
+                }],
+                "packetEncoding": "xudp",
             },
             "streamSettings": stream,
         }
@@ -1806,7 +1813,7 @@ class App(ctk.CTk):
         self.log_filter_entry.bind("<KeyRelease>", lambda e: self.apply_log_filter())
         ctk.CTkButton(log_tools, text="复制", width=48, height=26, command=self.copy_log).pack(side="left", padx=2)
         ctk.CTkButton(log_tools, text="清空", width=48, height=26, fg_color="#DC2626", command=self.clear_log).pack(side="left", padx=2)
-        self.log_box = ctk.CTkTextbox(log_frame, height=280, font=("Consolas", 11))
+        self.log_box = ctk.CTkTextbox(log_frame, height=340, font=("Consolas", 11))
         self.log_box.pack(fill="x", pady=4)
         self._log_lines = []
         self._log_autoscroll = True
