@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.26.22"
+APP_VERSION = "0.27.0"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1421,6 +1421,9 @@ class App(ctk.CTk):
         self.routing_extra_direct = ""
         self.routing_extra_proxy = ""
         self.routing_extra_block = ""
+        self.routing_abroad_only = False
+        self.favorite_keys = []
+        self.recent_keys = []
         self.proxy_core = "Xray"
         self.core_map = dict(DEFAULT_CORE_MAP)
         self.live_stats_enabled = False  # 实时网速/内存，默认关闭
@@ -1932,6 +1935,45 @@ class App(ctk.CTk):
                 pass
         self._last_paint_keys = set(x for x in (pend_key, cur_key) if x)
 
+    def _node_context_menu(self, event, node):
+        if not isinstance(node, dict):
+            return
+        try:
+            import tkinter as tk
+            menu = tk.Menu(self, tearoff=0)
+            try:
+                k = node_key(node)
+            except Exception:
+                k = "%s|%s" % (node.get("name") or "", node.get("address") or "")
+            is_fav = k in set(getattr(self, "favorite_keys", []) or [])
+
+            def _toggle():
+                fk = list(getattr(self, "favorite_keys", []) or [])
+                if k in fk:
+                    self.favorite_keys = [x for x in fk if x != k]
+                else:
+                    self.favorite_keys = ([k] + [x for x in fk if x != k])[:200]
+                try:
+                    self.save_settings()
+                    self.refresh_node_list(keep_selection=True, resort=True)
+                except Exception:
+                    pass
+
+            menu.add_command(label=("取消收藏" if is_fav else "收藏节点"), command=_toggle)
+            menu.add_command(label="查看节点信息", command=lambda: self.show_node_info_dialog(node))
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                try:
+                    menu.grab_release()
+                except Exception:
+                    pass
+        except Exception:
+            try:
+                self.show_node_info_dialog(node)
+            except Exception:
+                pass
+
     def show_node_info_dialog(self, node):
         """右键查看节点详情。"""
         if not isinstance(node, dict):
@@ -2001,6 +2043,11 @@ class App(ctk.CTk):
         if live:
             node = live
         self.current_node = node
+        try:
+            _k = node_key(node)
+            self.recent_keys = ([_k] + [x for x in (getattr(self, "recent_keys", []) or []) if x != _k])[:20]
+        except Exception:
+            pass
         self._selected_label = node.get("_label") or node.get("name")
         self._pending_node = node
         self._pending_label = self._selected_label
@@ -2936,6 +2983,44 @@ class App(ctk.CTk):
 
         bf = ctk.CTkFrame(win, fg_color="transparent")
         bf.pack(fill="x", padx=16, pady=10)
+        def run_live_probe():
+            import socket
+            def append(s):
+                try:
+                    box.insert("end", s + "\n")
+                    box.see("end")
+                except Exception:
+                    pass
+            def work():
+                append("---- 在线探测 ----")
+                try:
+                    sp, hp = self.get_ports()
+                except Exception:
+                    sp, hp = 10808, 10809
+                for port in (sp, hp):
+                    ok = False
+                    try:
+                        s = socket.socket()
+                        s.settimeout(0.4)
+                        ok = s.connect_ex(("127.0.0.1", int(port))) == 0
+                        s.close()
+                    except Exception:
+                        pass
+                    append("端口 %s: %s" % (port, "监听中" if ok else "未监听"))
+                import urllib.request
+                def probe(url, proxy=None):
+                    try:
+                        h = [urllib.request.ProxyHandler({"http": proxy, "https": proxy} if proxy else {})]
+                        op = urllib.request.build_opener(*h)
+                        r = op.open(urllib.request.Request(url, headers={"User-Agent": "Mobility"}), timeout=6)
+                        return "OK %s" % getattr(r, "status", 200)
+                    except Exception as e:
+                        return "失败 %s" % e
+                append("直连 baidu: " + probe("https://www.baidu.com/"))
+                append("直连 google204: " + probe("https://www.google.com/generate_204"))
+                append("代理 google204: " + probe("https://www.google.com/generate_204", "http://127.0.0.1:%s" % hp))
+            Thread(target=work, daemon=True).start()
+        ctk.CTkButton(bf, text="在线探测", width=100, command=run_live_probe).pack(side="left", padx=(0, 8))
         ctk.CTkButton(bf, text="复制全部", width=100, command=copy_all).pack(side="left")
         ctk.CTkButton(bf, text="关闭", width=80, command=win.destroy).pack(side="right")
 
@@ -3303,6 +3388,21 @@ class App(ctk.CTk):
             Thread(target=_run, daemon=True).start()
 
         ctk.CTkButton(ru, text="拉取合并", width=88, command=do_fetch_rules).pack(side="left", padx=4)
+
+        def apply_abroad_only():
+            self.routing_abroad_only = True
+            preset = "\n".join([
+                ".cn", "baidu.com", "qq.com", "so.com", "360.cn", "taobao.com",
+                "alipay.com", "bilibili.com", "163.com", "zhihu.com", "jd.com",
+                "weibo.com", "ifeng.com", "microsoft.com", "apple.com",
+            ])
+            try:
+                tb_direct.delete("1.0", "end")
+                tb_direct.insert("1.0", preset)
+            except Exception:
+                pass
+
+        ctk.CTkButton(form, text="一键：仅代理国外", height=32, fg_color="#0D9488", command=apply_abroad_only).pack(fill="x", pady=(8, 4))
 
         btn_row = ctk.CTkFrame(win, fg_color="transparent")
         btn_row.pack(side="bottom", fill="x", padx=20, pady=16)
@@ -4559,16 +4659,16 @@ class App(ctk.CTk):
         ms = int(float(hours) * 3600 * 1000)
 
         def _tick():
-            self.log("定时更新：开始拉取订阅...")
+            pass  # 静默自动更新
             self.load_nodes_thread()
             self.schedule_subscription_refresh()
 
         self._refresh_job = self.after(ms, _tick)
-        self.log(f"订阅定时更新已启用：每 {hours} 小时")
+        pass  # 静默
 
 
     def _auto_refresh_sub(self):
-        self.log(f"定时任务：开始更新订阅（{self.refresh_label}）...")
+        pass  # 静默自动更新
         if self.subscription_url:
             self.entry.delete(0, "end")
             self.entry.insert(0, self.subscription_url)
@@ -5366,6 +5466,9 @@ class App(ctk.CTk):
                 "routing_extra_direct": getattr(self, "routing_extra_direct", "") or "",
                 "routing_extra_proxy": getattr(self, "routing_extra_proxy", "") or "",
                 "routing_extra_block": getattr(self, "routing_extra_block", "") or "",
+                "routing_abroad_only": bool(getattr(self, "routing_abroad_only", False)),
+                "favorite_keys": list(getattr(self, "favorite_keys", []) or [])[:200],
+                "recent_keys": list(getattr(self, "recent_keys", []) or [])[:20],
                 "nodes": slim_nodes,
                 "selected_label": selected_label,
                 "test_workers": read_str("workers_combo", "test_workers", str(TEST_WORKERS_DEFAULT)),
@@ -5488,6 +5591,15 @@ class App(ctk.CTk):
             self.routing_extra_direct = data.get("routing_extra_direct") or ""
             self.routing_extra_proxy = data.get("routing_extra_proxy") or ""
             self.routing_extra_block = data.get("routing_extra_block") or ""
+            self.routing_abroad_only = bool(data.get("routing_abroad_only", False))
+            try:
+                self.favorite_keys = list(data.get("favorite_keys") or [])[:200]
+            except Exception:
+                self.favorite_keys = []
+            try:
+                self.recent_keys = list(data.get("recent_keys") or [])[:20]
+            except Exception:
+                self.recent_keys = []
             try:
                 self.test_timeout = float(data.get("test_timeout") or DEFAULT_TEST_TIMEOUT)
             except Exception:
@@ -5805,6 +5917,22 @@ class App(ctk.CTk):
             pass
         try:
             nodes = list(self.nodes or [])
+            try:
+                favs = set(getattr(self, "favorite_keys", []) or [])
+                recents = list(getattr(self, "recent_keys", []) or [])
+                rindex = {k: i for i, k in enumerate(recents)}
+                def _sk(n):
+                    try:
+                        k = node_key(n)
+                    except Exception:
+                        k = ""
+                    lat = n.get("latency")
+                    lat_v = lat if isinstance(lat, int) and lat >= 0 else 10**9
+                    return (0 if k in favs else 1, rindex.get(k, 999), lat_v, n.get("name") or "")
+                if resort:
+                    nodes = sorted(nodes, key=_sk)
+            except Exception:
+                pass
             self.clear_node_list_ui()
             self._node_row_meta = []
             self._group_header_meta = []
@@ -5975,7 +6103,7 @@ class App(ctk.CTk):
                 btn.bind("<ButtonPress-1>", lambda e, node=n, b=btn: self._node_drag_start(e, node, b))
                 btn.bind("<B1-Motion>", lambda e, node=n, b=btn: self._node_drag_motion(e, node, b))
                 btn.bind("<ButtonRelease-1>", lambda e, node=n, b=btn: self._node_drag_end(e, node, b))
-                btn.bind("<Button-3>", lambda e, node=n: self.show_node_info_dialog(node))
+                btn.bind("<Button-3>", lambda e, node=n: self._node_context_menu(e, node))
                 self._node_buttons.append(btn)
                 self._node_row_meta.append({"node": n, "btn": btn, "row": row})
                 shown += 1
@@ -7084,6 +7212,14 @@ class App(ctk.CTk):
                 self.log("已生成 mobility.pac（若需可在系统设置中手动指定）")
             return ok
         return self.set_system_proxy(True, port, pac=False)
+
+    def _tray_notify(self, title: str, message: str):
+        try:
+            icon = getattr(self, "tray_icon", None)
+            if icon is not None and hasattr(icon, "notify"):
+                icon.notify(str(message)[:200], str(title)[:60])
+        except Exception:
+            pass
 
     def _notify_proxy_change(self):
         """通知系统代理设置已变更。"""
@@ -8771,6 +8907,10 @@ class App(ctk.CTk):
                 tun_s = " + TUN" if getattr(self, "tun_enabled", False) else ""
                 self.log(f"代理已启动（sing-box{tun_s}）")
                 try:
+                    self._tray_notify("Mobility", "代理已连接")
+                except Exception:
+                    pass
+                try:
                     self._post_start_probe()
                 except Exception:
                     pass
@@ -8857,6 +8997,10 @@ class App(ctk.CTk):
                 ))
                 tun_s = " + TUN" if getattr(self, "tun_enabled", False) else ""
                 self.log("代理已启动（Mihomo%s）" % tun_s)
+                try:
+                    self._tray_notify("Mobility", "代理已连接")
+                except Exception:
+                    pass
                 try:
                     self._post_start_probe()
                 except Exception:
@@ -9050,6 +9194,10 @@ class App(ctk.CTk):
                 ))
                 self.log("代理已启动" + ("（sing-box TUN）" if getattr(self, "tun_enabled", False) else ""))
                 try:
+                    self._tray_notify("Mobility", "代理已连接")
+                except Exception:
+                    pass
+                try:
                     self._post_start_probe()
                 except Exception:
                     pass
@@ -9112,6 +9260,10 @@ class App(ctk.CTk):
             pass
         self._stats_api_probed = False
         self.log("代理已停止，系统代理已还原")
+        try:
+            self._tray_notify("Mobility", "代理已断开")
+        except Exception:
+            pass
         # 恢复启动按钮
         try:
             self.after(0, lambda: self.start_btn.configure(state="normal"))
