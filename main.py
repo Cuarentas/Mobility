@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.0"
+APP_VERSION = "0.27.1"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1020,8 +1020,10 @@ def normalize_group_name(name: str, *, local: bool = False) -> str:
 
 
 def group_order_key(g: str):
-    """分组排序：本地 → 在线 → 单节点。"""
+    """分组排序：收藏 → 本地 → 在线 → 单节点。"""
     g = (g or "").strip()
+    if g.startswith("收藏"):
+        return (-1, g)
     if g.startswith("本地"):
         return (0, g)
     if g.startswith("单节点"):
@@ -6018,7 +6020,32 @@ class App(ctk.CTk):
             if resort:
                 for g in list(groups.keys()):
                     groups[g] = sorted(groups[g], key=_lat_key)
-            # 本地 → 在线 → 单节点
+            # 收藏节点虚拟分组（仅有收藏时显示，置顶）
+            try:
+                favs = set(getattr(self, "favorite_keys", []) or [])
+                if favs:
+                    fav_nodes = []
+                    for n in self.nodes:
+                        try:
+                            k = node_key(n)
+                        except Exception:
+                            k = ""
+                        if k and k in favs:
+                            fav_nodes.append(n)
+                    if fav_nodes:
+                        fav_nodes = sorted(
+                            fav_nodes,
+                            key=lambda n: (
+                                len(str(n.get("name") or "")),
+                                str(n.get("name") or ""),
+                            ),
+                        )
+                        groups["收藏节点"] = fav_nodes
+                        order = ["收藏节点"] + [g for g in order if g != "收藏节点"]
+            except Exception:
+                pass
+
+            # 收藏 → 本地 → 在线 → 单节点
             try:
                 order = sorted(order, key=group_order_key)
             except Exception:
@@ -8746,6 +8773,8 @@ class App(ctk.CTk):
             http_port = 10809
         def _work():
             try:
+                import time as _time
+                _time.sleep(1.5)  # 等端口就绪，避免误报 10061
                 import urllib.request
                 proxy = "http://127.0.0.1:%s" % int(http_port)
                 opener = urllib.request.build_opener(
@@ -8775,10 +8804,20 @@ class App(ctk.CTk):
         if self.is_running:
             self.log("代理已在运行中，请先停止；或回车确认新节点以自动切换")
             return
-        if getattr(self, "_restarting", False):
-            self.log("正在切换节点，请稍候…")
+        if getattr(self, "_restarting", False) or getattr(self, "_starting", False):
+            self.log("正在启动/切换，请稍候…")
             return
-        Thread(target=self.start_proxy, daemon=True).start()
+        self._starting = True
+        def _run():
+            try:
+                self.start_proxy()
+            finally:
+                self._starting = False
+                try:
+                    self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
+                except Exception:
+                    pass
+        Thread(target=_run, daemon=True).start()
 
     def start_proxy(self):
         self.after(0, lambda: self.start_btn and self.start_btn.configure(state="disabled") if self.start_btn else None)
@@ -8887,8 +8926,8 @@ class App(ctk.CTk):
                     stdout=sb_log_handle,
                     stderr=subprocess.STDOUT,
                 )
-                time.sleep(1.2)
-                if self.singbox_process.poll() is not None:
+                time.sleep(1.8)
+                if self.singbox_process is not None and self.singbox_process.poll() is not None:
                     self.log("sing-box 启动失败")
                     try:
                         txt = sb_log.read_text(encoding="utf-8", errors="ignore")
@@ -8958,7 +8997,7 @@ class App(ctk.CTk):
                     stderr=subprocess.STDOUT,
                 )
                 time.sleep(0.8)
-                if self.mihomo_process.poll() is not None:
+                if self.mihomo_process is not None and self.mihomo_process.poll() is not None:
                     self.log("Mihomo 启动失败，请查看 core/mihomo.log")
                     try:
                         if mh_log.exists():
@@ -8980,7 +9019,7 @@ class App(ctk.CTk):
                 else:
                     self.log("警告：本地端口 %s 未监听" % http_port)
                     try:
-                        if self.mihomo_process.poll() is not None:
+                        if self.mihomo_process is not None and self.mihomo_process.poll() is not None:
                             self.log("Mihomo 进程已退出")
                         if mh_log.exists():
                             txt = mh_log.read_text(encoding="utf-8", errors="ignore")
@@ -9160,7 +9199,7 @@ class App(ctk.CTk):
                     stderr=subprocess.STDOUT,
                 )
                 time.sleep(1.5)
-                if self.singbox_process.poll() is not None:
+                if self.singbox_process is not None and self.singbox_process.poll() is not None:
                     self.log("sing-box TUN 启动失败，请确认：①管理员运行 ②core\\wintun.dll 存在")
                     try:
                         if sb_log.exists():
