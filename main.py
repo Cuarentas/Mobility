@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.2"
+APP_VERSION = "0.27.3"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1961,7 +1961,7 @@ class App(ctk.CTk):
                 except Exception:
                     pass
 
-            menu.add_command(label=("取消收藏" if is_fav else "收藏节点"), command=_toggle)
+            menu.add_command(label=("取消收藏" if is_fav else "收藏："), command=_toggle)
             menu.add_command(label="查看节点信息", command=lambda: self.show_node_info_dialog(node))
             try:
                 menu.tk_popup(event.x_root, event.y_root)
@@ -2018,10 +2018,23 @@ class App(ctk.CTk):
         self._pending_node = node
         self._pending_label = node.get("_label") or node.get("name")
         self._pending_key = node_key(node)
-        g = (node.get("_group") or node.get("group") or "").strip()
+        # 若在收藏列表中，橙色活动组切到「收藏：」
+        try:
+            k = node_key(node)
+            if k in set(getattr(self, "favorite_keys", []) or []):
+                g = "收藏："
+            else:
+                g = (node.get("_group") or node.get("group") or "").strip()
+        except Exception:
+            g = (node.get("_group") or node.get("group") or "").strip()
         if g:
             self._active_test_group = g
             try:
+                # 展开收藏组、收起其它（可选，仅切换高亮）
+                if g == "收藏：":
+                    coll = getattr(self, "_collapsed_groups", None)
+                    if isinstance(coll, set):
+                        coll.discard("收藏：")
                 self._paint_group_headers()
             except Exception:
                 pass
@@ -2038,6 +2051,19 @@ class App(ctk.CTk):
                 cls = focus.__class__.__name__.lower()
                 if "entry" in cls or "textbox" in cls or "text" in cls:
                     return None
+        except Exception:
+            pass
+        try:
+            _k = node_key(node)
+            if _k in set(getattr(self, "favorite_keys", []) or []):
+                self._active_test_group = "收藏："
+                coll = getattr(self, "_collapsed_groups", None)
+                if isinstance(coll, set):
+                    coll.discard("收藏：")
+            else:
+                g = (node.get("_group") or node.get("group") or "").strip()
+                if g:
+                    self._active_test_group = g
         except Exception:
             pass
         # 确认后仅此一个为当前代理节点；同步测速分组到该节点所在组
@@ -4220,20 +4246,26 @@ class App(ctk.CTk):
                 pass
 
     def _ui_log_allowed(self, line: str) -> bool:
-        """界面日志：仅代理启停 + 警告/错误（其它写入文件日志）。"""
+        """界面日志：启停、测速进度、警告/错误。"""
         s = (line or "").strip()
         if not s:
             return False
         low = s.lower()
-        # 排除测速提示等噪声（即使含「超时」也不进界面）
+        # 测速相关：需要让用户知道已开始/进度/完成
         if any(x in s for x in (
-            "测速", "进度 ", "优:", "已选择最低延迟", "解析到", "订阅",
+            "开始并行测速", "测速完成", "进度 ", "已选择最低延迟",
+            "开始测速", "测速所选", "测速全部",
+        )):
+            return True
+        # 排除其它噪声
+        if any(x in s for x in (
+            "优:", "解析到", "订阅",
             "映射=", "实际核心", "配置文件", "出站", "VLESS 参数",
             "代理模式已切换", "系统代理已设置", "系统代理状态",
             "开始启动", "----------", "流量统计", "Stats API",
             "已检测到", "正在拉取", "DNS 模式", "当前代理核心",
+            "提示：TCP",
         )):
-            # 但仍允许明确的失败/错误句
             if not any(k in s for k in ("失败", "错误", "异常", "FATAL", "ERROR", "启动失败")):
                 return False
         # 警告 / 错误
@@ -6042,8 +6074,8 @@ class App(ctk.CTk):
                         str(n.get("name") or ""),
                     ),
                 )
-                groups["收藏节点"] = fav_nodes
-                order = ["收藏节点"] + [g for g in order if g != "收藏节点"]
+                groups["收藏："] = fav_nodes
+                order = ["收藏："] + [g for g in order if g != "收藏："]
 
             # 收藏 → 本地 → 在线 → 单节点
             try:
