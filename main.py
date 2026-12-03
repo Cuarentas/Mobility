@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.16"
+APP_VERSION = "0.27.17"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -5518,11 +5518,7 @@ class App(ctk.CTk):
     def _on_window_map(self, event=None):
         """从最小化恢复时避免强制重绘节点列表。"""
         try:
-            if getattr(self, "_suspend_ui_refresh", False):
-                return
-            # 仅恢复一次选中高亮，不 rebuild
-            if self.current_node:
-                self.after(50, lambda: self._focus_node_ui(self.current_node))
+            self._suspend_ui_refresh = False
         except Exception:
             pass
 
@@ -5549,18 +5545,14 @@ class App(ctk.CTk):
             except Exception:
                 pass
             try:
-                # 延迟解除挂起，期间禁止 refresh_node_list
                 def _resume():
                     try:
                         self._suspend_ui_refresh = False
                     except Exception:
                         pass
-                self.after(300, _resume)
+                self.after(200, _resume)
             except Exception:
-                try:
-                    self._suspend_ui_refresh = False
-                except Exception:
-                    pass
+                self._suspend_ui_refresh = False
         try:
             self.after(0, _do)
         except Exception:
@@ -6076,48 +6068,64 @@ class App(ctk.CTk):
             self.log("局域网设备可使用本机 IP + 本地端口作为代理")
 
     def _toggle_group_collapse(self, name: str):
-        """点击三角形：折叠/展开；展开时同时选中该组为测速组。"""
+        """三角形：折叠/展开。折叠尽量原地 pack_forget，避免整表重建卡死。"""
         if not hasattr(self, "_collapsed_groups") or not isinstance(self._collapsed_groups, set):
             self._collapsed_groups = set()
         if name in self._collapsed_groups:
-            # 展开 + 选中
+            # 展开：需要重建以插入子节点
             self._collapsed_groups.discard(name)
             self._active_test_group = name
+            self._schedule_refresh_node_list(keep_selection=True, resort=False)
+            return
+        # 折叠：原地隐藏该组节点行
+        self._collapsed_groups.add(name)
+        try:
+            for meta in getattr(self, "_node_row_meta", None) or []:
+                n = meta.get("node")
+                row = meta.get("row")
+                if not row or not isinstance(n, dict):
+                    continue
+                g = (n.get("_group") or n.get("group") or "").strip()
+                try:
+                    gn = normalize_group_name(g, local=g.startswith("本地")) or g
+                except Exception:
+                    gn = g
+                if g == name or gn == name:
+                    try:
+                        row.pack_forget()
+                    except Exception:
+                        pass
+            for item in getattr(self, "_group_header_meta", None) or []:
+                if item.get("name") == name:
+                    tri = item.get("tri")
+                    if tri:
+                        try:
+                            tri.configure(text="▸")
+                        except Exception:
+                            pass
+                    break
             try:
-                self.log("已展开并选中分组：%s" % name)
+                self._paint_group_headers()
             except Exception:
                 pass
-        else:
-            # 折叠（保持选中状态，便于折叠后仍测该组）
-            self._collapsed_groups.add(name)
-        self.refresh_node_list(keep_selection=True, resort=False)
+        except Exception:
+            self._schedule_refresh_node_list(keep_selection=True, resort=False)
 
     def _on_group_header_click(self, name: str):
-        """单击分组栏：选中该组；尽量只改颜色，避免整表重建闪烁。"""
+        """单击分组标题：只选中高亮，不重建列表。"""
         if not hasattr(self, "_collapsed_groups") or not isinstance(self._collapsed_groups, set):
             self._collapsed_groups = set()
-        was_active = (getattr(self, "_active_test_group", None) == name)
+        # 选中分组；若折叠则展开
         was_collapsed = name in self._collapsed_groups
-        self._collapsed_groups.discard(name)
         self._active_test_group = name
-        if not was_active:
-            try:
-                # 不写日志避免刷屏；需要时可在测速时提示
-                pass
-            except Exception:
-                pass
         if was_collapsed:
-            # 展开需要显示子节点，才整表刷新一次
-            try:
-                self.refresh_node_list(keep_selection=True, resort=False)
-            except Exception:
-                pass
+            self._collapsed_groups.discard(name)
+            self._schedule_refresh_node_list(keep_selection=True, resort=False)
         else:
             try:
                 self._paint_group_headers()
             except Exception:
                 pass
-
 
     def _scroll_to_node(self, node: dict):
         """列表滚动到指定节点并尽量可见。"""
@@ -6228,21 +6236,24 @@ class App(ctk.CTk):
 
 
     def refresh_node_list(self, keep_selection: bool = True, resort: bool = False):
-        """刷新节点列表：按订阅分组 + 拖拽排序。"""
+        """刷新节点列表：按订阅分组 + 拖拽排序。必须在主线程调用。"""
         if getattr(self, "_suspend_ui_refresh", False):
             return
-        # 自动切换过程中禁止整表刷新，防止界面假死
         if getattr(self, "_switching_node", False) or getattr(self, "_failover_running", False):
             try:
                 self._paint_node_selection_only()
             except Exception:
                 pass
             return
+        # 防重入：重建过程中再次请求则合并一次
+        if getattr(self, "_refreshing_list", False):
+            self._refresh_pending = (keep_selection, resort)
+            return
         try:
             import time as _t
             now = _t.time()
             last = float(getattr(self, "_last_refresh_ts", 0) or 0)
-            if (now - last) < 0.75 and not resort:
+            if (now - last) < 0.35 and not resort:
                 self._refresh_pending = (keep_selection, resort)
                 if not getattr(self, "_refresh_scheduled", False):
                     self._refresh_scheduled = True
@@ -6252,11 +6263,35 @@ class App(ctk.CTk):
                         if pend is not None:
                             self._refresh_pending = None
                             self.refresh_node_list(pend[0], pend[1])
-                    self.after(800, _later)
+                    self.after(400, _later)
                 return
             self._last_refresh_ts = now
         except Exception:
             pass
+        self._refreshing_list = True
+        try:
+            self._refresh_node_list_impl(keep_selection=keep_selection, resort=resort)
+        finally:
+            self._refreshing_list = False
+            pend = getattr(self, "_refresh_pending", None)
+            if pend is not None:
+                self._refresh_pending = None
+                try:
+                    self.after(0, lambda ks=pend[0], rs=pend[1]: self.refresh_node_list(ks, rs))
+                except Exception:
+                    pass
+
+    def _schedule_refresh_node_list(self, keep_selection: bool = True, resort: bool = False):
+        """从任意线程/事件安全调度到主线程刷新。"""
+        try:
+            self.after(0, lambda: self.refresh_node_list(keep_selection, resort))
+        except Exception:
+            try:
+                self.refresh_node_list(keep_selection, resort)
+            except Exception:
+                pass
+
+    def _refresh_node_list_impl(self, keep_selection: bool = True, resort: bool = False):
         try:
             nodes = list(self.nodes or [])
             try:
@@ -6422,15 +6457,19 @@ class App(ctk.CTk):
                     tri = ctk.CTkButton(
                         row_g,
                         text=mark,
-                        width=32,
-                        height=28,
+                        width=36,
+                        height=30,
                         fg_color="transparent",
                         text_color=("#2563EB", "#93C5FD"),
                         hover_color=("gray90", "gray25"),
-                        font=("Microsoft YaHei UI", 14, "bold"),
+                        font=("Microsoft YaHei UI", 16, "bold"),
                         command=lambda name=g: self._toggle_group_collapse(name),
                     )
                     tri.pack(side="left", padx=(0, 2))
+                    try:
+                        tri.bind("<Button-1>", lambda e, name=g: (self._toggle_group_collapse(name), "break")[1], add="+")
+                    except Exception:
+                        pass
                     # 右侧标题：选中测速分组
                     hdr = ctk.CTkButton(
                         row_g,
@@ -7134,10 +7173,6 @@ class App(ctk.CTk):
     def test_all(self, only_filtered: bool = False, only_group: str | None = None):
 
         self.is_testing = True
-        self.after(0, lambda: self.test_btn.configure(state="disabled"))
-        self.after(0, lambda: self.load_btn.configure(state="disabled"))
-        if hasattr(self, "test_filter_btn"):
-            self.after(0, lambda: self.test_filter_btn.configure(state="disabled"))
 
         # 建立待测列表：(全局 index, node)
         if only_filtered:
@@ -7184,10 +7219,6 @@ class App(ctk.CTk):
         if total == 0:
             self.log("没有可测速的节点")
             self.is_testing = False
-            self.after(0, lambda: self.test_btn.configure(state="normal"))
-            self.after(0, lambda: self.load_btn.configure(state="normal"))
-            if hasattr(self, "test_filter_btn"):
-                self.after(0, lambda: self.test_filter_btn.configure(state="normal"))
             return
 
         try:
@@ -7233,26 +7264,33 @@ class App(ctk.CTk):
         for n in ranked[:5]:
             self.log(f"  优: {n['name']} → {n['latency']}ms")
 
-        try:
-            # 重建列表以按组内延迟排序
-            self.after(0, lambda: self.refresh_node_list(keep_selection=True, resort=True))
-        except Exception:
+        def _finish_ui():
             try:
-                self.after(0, self._update_node_latency_labels)
+                self.refresh_node_list(keep_selection=True, resort=True)
+            except Exception:
+                try:
+                    self._update_node_latency_labels()
+                except Exception:
+                    pass
+            try:
+                self.select_best()
             except Exception:
                 pass
+            try:
+                self.save_settings()
+            except Exception:
+                pass
+            self.is_testing = False
+            for _bn in ("test_btn", "load_btn", "test_filter_btn", "test_all_btn", "test_group_btn"):
+                if hasattr(self, _bn):
+                    try:
+                        getattr(self, _bn).configure(state="normal")
+                    except Exception:
+                        pass
         try:
-            self.after(0, self.select_best)
+            self.after(0, _finish_ui)
         except Exception:
-            pass
-        try:
-            self.save_settings()
-        except Exception:
-            pass
-
-        self.is_testing = False
-        self.after(0, lambda: self.test_btn.configure(state="normal"))
-        self.after(0, lambda: self.load_btn.configure(state="normal"))
+            self.is_testing = False
         if hasattr(self, "test_filter_btn"):
             self.after(0, lambda: self.test_filter_btn.configure(state="normal"))
 
