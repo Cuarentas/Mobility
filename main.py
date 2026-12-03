@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.14"
+APP_VERSION = "0.27.15"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -6062,21 +6062,21 @@ class App(ctk.CTk):
         self.refresh_node_list(keep_selection=True, resort=False)
 
     def _on_group_header_click(self, name: str):
-        """单击分组栏：一次选中该组并展开（不自动测速、不二次折叠）。"""
+        """单击分组栏：选中该组；尽量只改颜色，避免整表重建闪烁。"""
         if not hasattr(self, "_collapsed_groups") or not isinstance(self._collapsed_groups, set):
             self._collapsed_groups = set()
         was_active = (getattr(self, "_active_test_group", None) == name)
         was_collapsed = name in self._collapsed_groups
-        # 始终展开；选中新组时切换高亮
         self._collapsed_groups.discard(name)
         self._active_test_group = name
         if not was_active:
             try:
-                self.log("已选择测速分组：%s（点「测速所选分组」开始）" % name)
+                # 不写日志避免刷屏；需要时可在测速时提示
+                pass
             except Exception:
                 pass
-        # 仅折叠状态变化才整表刷新；只换高亮则原地改颜色，避免二次刷新卡顿
         if was_collapsed:
+            # 展开需要显示子节点，才整表刷新一次
             try:
                 self.refresh_node_list(keep_selection=True, resort=False)
             except Exception:
@@ -6085,10 +6085,8 @@ class App(ctk.CTk):
             try:
                 self._paint_group_headers()
             except Exception:
-                try:
-                    self.refresh_node_list(keep_selection=True, resort=False)
-                except Exception:
-                    pass
+                pass
+
 
     def _scroll_to_node(self, node: dict):
         """列表滚动到指定节点按钮附近。"""
@@ -6171,6 +6169,13 @@ class App(ctk.CTk):
 
     def refresh_node_list(self, keep_selection: bool = True, resort: bool = False):
         """刷新节点列表：按订阅分组 + 拖拽排序。"""
+        # 自动切换过程中禁止整表刷新，防止界面假死
+        if getattr(self, "_switching_node", False) or getattr(self, "_failover_running", False):
+            try:
+                self._paint_node_selection_only()
+            except Exception:
+                pass
+            return
         try:
             import time as _t
             now = _t.time()
@@ -9186,9 +9191,11 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
-    def switch_to_node(self, node, *, reason: str = "", keep_proxy: bool = True):
-        """切换到指定节点；keep_proxy=True 时不还原系统代理，实现不断线切换。"""
+    def switch_to_node(self, node, *, reason: str = "", keep_proxy: bool = True, quiet: bool = False):
+        """切换节点。quiet=True 时用于自动故障转移：少刷 UI、不立即连通探测。"""
         if not node or not isinstance(node, dict):
+            return False
+        if getattr(self, "_halt_actions", False):
             return False
         if getattr(self, "_switching_node", False):
             return False
@@ -9214,18 +9221,24 @@ class App(ctk.CTk):
                 pass
             was_running = bool(getattr(self, "is_running", False))
             if was_running and keep_proxy:
-                if reason:
-                    self.log("切换节点（%s）：%s" % (reason, node.get("name") or ""))
+                if not quiet:
+                    self.log("切换节点（%s）：%s" % (reason or "手动", node.get("name") or ""))
                 else:
-                    self.log("切换节点：%s" % (node.get("name") or ""))
+                    self.log("切换节点（%s）：%s" % (reason or "自动切换", node.get("name") or ""))
                 self._kill_cores_keep_proxy()
-                # 直接走启动核心路径，但跳过「已在运行」拦截
-                prev = self.is_running
                 self.is_running = False
+                # 自动切换时跳过探测，避免连环卡顿
+                prev_skip = getattr(self, "_skip_post_probe", False)
+                if quiet:
+                    self._skip_post_probe = True
                 try:
                     self.start_proxy()
                 finally:
-                    # start_proxy 成功会设 is_running
+                    self._skip_post_probe = prev_skip
+                # 轻量更新选中高亮，禁止整表 rebuild
+                try:
+                    self.after(0, self._paint_node_selection_only)
+                except Exception:
                     pass
                 return bool(getattr(self, "is_running", False))
             elif was_running and not keep_proxy:
@@ -9233,39 +9246,66 @@ class App(ctk.CTk):
                     self.stop_proxy()
                 except Exception:
                     pass
+                self._halt_actions = False
                 try:
                     self.start_proxy()
                 except Exception:
                     pass
                 return bool(getattr(self, "is_running", False))
             else:
-                # 未运行仅切换选中
-                self.log("已选择节点：%s（未启动）" % (node.get("name") or ""))
+                if not quiet:
+                    self.log("已选择节点：%s（未启动）" % (node.get("name") or ""))
                 try:
-                    self.refresh_node_list(keep_selection=True, resort=False)
+                    self.after(0, self._paint_node_selection_only)
                 except Exception:
                     pass
                 return True
         finally:
             self._switching_node = False
 
-    def _auto_failover_next(self):
-        """探测失败后按延迟依次尝试下一个可用节点。
+    def _paint_node_selection_only(self):
+        """只更新节点按钮选中色，不重建列表。"""
+        try:
+            cur = self.current_node
+            cur_k = node_key(cur) if cur else None
+        except Exception:
+            cur_k = None
+        for item in getattr(self, "_node_btn_meta", None) or getattr(self, "_node_buttons", None) or []:
+            try:
+                if isinstance(item, dict):
+                    btn = item.get("btn")
+                    n = item.get("node")
+                else:
+                    btn, n = item, None
+                if not btn:
+                    continue
+                selected = False
+                if n is not None and cur_k is not None:
+                    try:
+                        selected = node_key(n) == cur_k
+                    except Exception:
+                        selected = n is cur
+                btn.configure(
+                    fg_color=("#2563EB", "#1D4ED8") if selected else ("gray85", "gray25"),
+                    text_color=("white", "white") if selected else (("gray10", "gray90")),
+                )
+            except Exception:
+                continue
+        try:
+            self._paint_group_headers()
+        except Exception:
+            pass
 
-        - 用户手动选节点后不再自动切换（直到用户再次测速/启动自动选路）
-        - 仅在当前测速/所属分组内切换，不跨组
-        """
+
+    def _auto_failover_next(self):
+        """探测失败后按延迟切换；轻量静默，避免卡顿。"""
+        if getattr(self, "_halt_actions", False):
+            return
         if getattr(self, "_failover_running", False):
             return
         if getattr(self, "_manual_node_lock", False):
-            self.log("已手动选择节点，跳过自动切换")
             return
         if not getattr(self, "is_running", False):
-            # 启动后瞬时状态：稍后再试一次
-            try:
-                self.after(800, self._auto_failover_next)
-            except Exception:
-                pass
             return
         self._failover_running = True
         try:
@@ -9279,34 +9319,28 @@ class App(ctk.CTk):
                     tried.add(node_key(cur))
             except Exception:
                 pass
-            # 限定分组
             prefer_g = (
                 (getattr(self, "_last_tested_group", None) or "").strip()
                 or (getattr(self, "_active_test_group", None) or "").strip()
             )
             if not prefer_g and cur:
                 prefer_g = (cur.get("_group") or cur.get("group") or "").strip()
-            prefer_n = prefer_g
-            try:
-                if prefer_g:
-                    prefer_n = normalize_group_name(prefer_g, local=prefer_g.startswith("本地")) or prefer_g
-            except Exception:
-                prefer_n = prefer_g
 
-            candidates = []
+            def _gnorm(g):
+                g = (g or "").strip()
+                try:
+                    return normalize_group_name(g, local=g.startswith("本地")) or g
+                except Exception:
+                    return g
+
+            prefer_n = _gnorm(prefer_g) if prefer_g else ""
+            nxt = None
             for n in self._sorted_nodes_by_latency():
                 if prefer_g or prefer_n:
                     g = (n.get("_group") or n.get("group") or "").strip()
-                    try:
-                        gn = normalize_group_name(g, local=g.startswith("本地")) or g
-                    except Exception:
-                        gn = g
-                    if g != prefer_g and g != prefer_n and gn != prefer_g and gn != prefer_n:
+                    gn = _gnorm(g)
+                    if g != prefer_g and gn != prefer_g and g != prefer_n and gn != prefer_n:
                         continue
-                candidates.append(n)
-
-            nxt = None
-            for n in candidates:
                 try:
                     k = node_key(n)
                 except Exception:
@@ -9324,28 +9358,24 @@ class App(ctk.CTk):
                 tried.add(node_key(nxt))
             except Exception:
                 pass
-            if len(tried) > 8:
-                self.log("警告：自动切换次数已达上限，请手动选择节点")
+            if len(tried) > 6:
+                self.log("警告：自动切换次数已达上限")
                 return
             self.log(
-                "尝试自动切换节点 → %s（%sms）分组：%s"
-                % (
-                    nxt.get("name") or "",
-                    self._node_latency_key(nxt),
-                    (nxt.get("_group") or nxt.get("group") or ""),
-                )
+                "尝试自动切换节点 → %s（%sms）"
+                % (nxt.get("name") or "", self._node_latency_key(nxt))
             )
-            # 在后台线程切换，避免卡 UI
+
             def _do():
+                if getattr(self, "_halt_actions", False):
+                    return
                 try:
-                    ok = self.switch_to_node(nxt, reason="自动切换", keep_proxy=True)
-                    if ok:
+                    ok = self.switch_to_node(nxt, reason="自动切换", keep_proxy=True, quiet=True)
+                    if ok and not getattr(self, "_halt_actions", False):
+                        # 切换后再探测一次（延迟），失败才继续链式切换
                         try:
-                            self.after(0, lambda n=nxt: self._scroll_to_node(n))
-                        except Exception:
-                            pass
-                        try:
-                            self.after(0, lambda: self.refresh_node_list(keep_selection=True, resort=False))
+                            self._skip_post_probe = False
+                            self._probe_after_id = self.after(1800, self._post_start_probe)
                         except Exception:
                             pass
                 except Exception as e:
@@ -9353,6 +9383,7 @@ class App(ctk.CTk):
                         self.log("自动切换失败：%s" % e)
                     except Exception:
                         pass
+
             Thread(target=_do, daemon=True).start()
         finally:
             self._failover_running = False
@@ -9360,6 +9391,10 @@ class App(ctk.CTk):
 
     def _post_start_probe(self):
         """启动后经本地代理探测外网；失败仅提示，不停止代理。"""
+        if getattr(self, "_halt_actions", False):
+            return
+        if getattr(self, "_skip_post_probe", False):
+            return
         try:
             node = self.get_selected_node() or {}
             if (node.get("protocol") or "").lower() in ("vless", "vmess"):
@@ -9451,7 +9486,7 @@ class App(ctk.CTk):
                         "警告：连通探测未通过：%s（将尝试自动切换节点）" % e
                     ))
                     try:
-                        self.after(1000, self._auto_failover_next)
+                        self._failover_after_id = self.after(1200, self._auto_failover_next)
                     except Exception:
                         pass
                     try:
@@ -9473,40 +9508,18 @@ class App(ctk.CTk):
 
         Thread(target=_work, daemon=True).start()
     def _update_start_btn_state(self, running: bool = None):
-        """启动键：未运行 蓝；运行中 绿。停止键保持红。"""
+        """未运行：与其它键同色柔和蓝；运行中：绿色。仅改颜色避免闪烁。"""
         if running is None:
             running = bool(getattr(self, "is_running", False))
         try:
             if not hasattr(self, "start_btn") or self.start_btn is None:
                 return
-            img = None
             if running:
-                img = getattr(self, "_ico_running", None) or getattr(self, "_ico_start", None)
-                self.start_btn.configure(
-                    text="" if img else "▶",
-                    image=img,
-                    fg_color="#16A34A",
-                    hover_color="#15803D",
-                )
+                self.start_btn.configure(fg_color="#3D9B6E", hover_color="#348562")
             else:
-                img = getattr(self, "_ico_start", None)
-                self.start_btn.configure(
-                    text="" if img else "▷",
-                    image=img,
-                    fg_color="#2563EB",
-                    hover_color="#1D4ED8",
-                )
-            try:
-                self._bind_hover_tip(
-                    self.start_btn,
-                    "运行中" if running else "启动代理",
-                    delay_ms=2000,
-                )
-            except Exception:
-                pass
+                self.start_btn.configure(fg_color="#5B8FB9", hover_color="#4A7FA8")
         except Exception:
             pass
-
 
 
     def _init_action_icons(self, size: int = 20):
@@ -9666,6 +9679,7 @@ class App(ctk.CTk):
         if getattr(self, "_restarting", False) or getattr(self, "_starting", False):
             self.log("正在启动/切换，请稍候…")
             return
+        self._halt_actions = False
         self._starting = True
         def _run():
             try:
@@ -10147,8 +10161,30 @@ class App(ctk.CTk):
         self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
 
     def stop_proxy(self):
+        # 停止时中止测速/探测/自动切换等一切后台动作
+        try:
+            self._halt_actions = True
+            self.is_testing = False
+            self._failover_running = False
+            self._switching_node = False
+            self._starting = False
+            self._restarting = False
+            self._failover_tried = set()
+            # 取消已排队的 after 回调（探测/故障转移）
+            for attr in ("_failover_after_id", "_probe_after_id", "_watch_after_id"):
+                aid = getattr(self, attr, None)
+                if aid is not None:
+                    try:
+                        self.after_cancel(aid)
+                    except Exception:
+                        pass
+                    try:
+                        setattr(self, attr, None)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
         # 停止时务必还原系统代理，避免影响 v2rayN 等
-        # 清核心 + 系统代理/PAC/WinHTTP（内部会处理 xray/sing-box/mihomo）
         try:
             self.restore_network_environment(kill_cores=True)
         except Exception:
