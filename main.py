@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.10"
+APP_VERSION = "0.27.11"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1659,40 +1659,47 @@ class App(ctk.CTk):
         right2 = ctk.CTkFrame(row2, fg_color="transparent")
         right2.pack(side="right")
         _ib_w, _ib_h = 36, 36
-        _ib_font = ("Segoe UI Symbol", 15)
-        self.test_all_btn = ctk.CTkButton(
-            right2, text="↻", width=_ib_w, height=_ib_h,
-            fg_color="#2563EB", hover_color="#1D4ED8",
-            font=_ib_font, corner_radius=8,
-            command=self.test_all_thread,
-        )
-        self.test_all_btn.pack(side="left", padx=2)
-        self.test_group_btn = ctk.CTkButton(
-            right2, text="↯", width=_ib_w, height=_ib_h,
-            fg_color="#0D9488", hover_color="#0F766E",
-            font=_ib_font, corner_radius=8,
-            command=self.test_current_group_thread,
-        )
-        self.test_group_btn.pack(side="left", padx=2)
-        self.start_btn = ctk.CTkButton(
-            right2, text="▷", width=_ib_w, height=_ib_h,
-            fg_color="#2563EB", hover_color="#1D4ED8",
-            font=_ib_font, corner_radius=8,
-            command=self.start_proxy_thread,
-        )
-        self.start_btn.pack(side="left", padx=(8, 2))
-        self.stop_btn = ctk.CTkButton(
-            right2, text="■", width=_ib_w, height=_ib_h,
-            fg_color="#DC2626", hover_color="#B91C1C",
-            font=_ib_font, corner_radius=8,
-            command=self.stop_proxy,
-        )
-        self.stop_btn.pack(side="left", padx=(2, 0))
         try:
-            self._bind_hover_tip(self.test_all_btn, "测速全部")
-            self._bind_hover_tip(self.test_group_btn, "测速所选分组")
-            self._bind_hover_tip(self.start_btn, "启动代理")
-            self._bind_hover_tip(self.stop_btn, "停止代理")
+            self._init_action_icons(22)
+        except Exception:
+            pass
+        _img_all = getattr(self, "_ico_test_all", None)
+        _img_grp = getattr(self, "_ico_test_group", None)
+        _img_start = getattr(self, "_ico_start", None)
+        _img_stop = getattr(self, "_ico_stop", None)
+        self.test_all_btn = ctk.CTkButton(
+            right2, text="" if _img_all else "↻",
+            image=_img_all, width=_ib_w, height=_ib_h,
+            fg_color="#2563EB", hover_color="#1D4ED8",
+            corner_radius=8, command=self.test_all_thread,
+        )
+        self.test_all_btn.pack(side="left", padx=(2, 4))
+        self.test_group_btn = ctk.CTkButton(
+            right2, text="" if _img_grp else "⚡",
+            image=_img_grp, width=_ib_w, height=_ib_h,
+            fg_color="#0D9488", hover_color="#0F766E",
+            corner_radius=8, command=self.test_current_group_thread,
+        )
+        self.test_group_btn.pack(side="left", padx=4)
+        self.start_btn = ctk.CTkButton(
+            right2, text="" if _img_start else "▷",
+            image=_img_start, width=_ib_w, height=_ib_h,
+            fg_color="#2563EB", hover_color="#1D4ED8",
+            corner_radius=8, command=self.start_proxy_thread,
+        )
+        self.start_btn.pack(side="left", padx=(10, 4))
+        self.stop_btn = ctk.CTkButton(
+            right2, text="" if _img_stop else "■",
+            image=_img_stop, width=_ib_w, height=_ib_h,
+            fg_color="#DC2626", hover_color="#B91C1C",
+            corner_radius=8, command=self.stop_proxy,
+        )
+        self.stop_btn.pack(side="left", padx=(4, 2))
+        try:
+            self._bind_hover_tip(self.test_all_btn, "测速全部", delay_ms=2000)
+            self._bind_hover_tip(self.test_group_btn, "测速所选分组", delay_ms=2000)
+            self._bind_hover_tip(self.start_btn, "启动代理", delay_ms=2000)
+            self._bind_hover_tip(self.stop_btn, "停止代理", delay_ms=2000)
         except Exception:
             pass
 
@@ -2203,6 +2210,12 @@ class App(ctk.CTk):
         if live:
             node = live
         self.current_node = node
+        try:
+            import time as _t
+            self._manual_select_ts = _t.time()
+            self._failover_tried = set()
+        except Exception:
+            pass
         try:
             _k = node_key(node)
             self.recent_keys = ([_k] + [x for x in (getattr(self, "recent_keys", []) or []) if x != _k])[:20]
@@ -9113,6 +9126,165 @@ class App(ctk.CTk):
         except Exception:
             pass
 
+
+    def _node_latency_key(self, n):
+        lat = n.get("latency") if isinstance(n, dict) else None
+        try:
+            v = int(lat)
+        except Exception:
+            v = 10**9
+        if v < 0:
+            v = 10**9
+        return v
+
+    def _sorted_nodes_by_latency(self) -> list:
+        nodes = [n for n in (self.nodes or []) if isinstance(n, dict)]
+        return sorted(nodes, key=self._node_latency_key)
+
+    def _kill_cores_keep_proxy(self):
+        """只停核心进程，不还原系统代理（用于无缝切节点）。"""
+        for attr in ("xray_process", "singbox_process", "mihomo_process"):
+            proc = getattr(self, attr, None)
+            if not proc:
+                continue
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=1.5)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            try:
+                setattr(self, attr, None)
+            except Exception:
+                pass
+
+    def switch_to_node(self, node, *, reason: str = "", keep_proxy: bool = True):
+        """切换到指定节点；keep_proxy=True 时不还原系统代理，实现不断线切换。"""
+        if not node or not isinstance(node, dict):
+            return False
+        if getattr(self, "_switching_node", False) or getattr(self, "_starting", False):
+            return False
+        self._switching_node = True
+        try:
+            live = self.resolve_live_node(node) if hasattr(self, "resolve_live_node") else node
+            if live:
+                node = live
+            self.current_node = node
+            self._pending_node = node
+            try:
+                lat = node.get("latency")
+                lat_s = f"{lat}ms" if isinstance(lat, int) and lat >= 0 else "未测速"
+                self.after(0, lambda: self.current_label.configure(text=self._short_node_text(node, lat_s)))
+            except Exception:
+                pass
+            try:
+                g = (node.get("_group") or node.get("group") or "").strip()
+                if g:
+                    self._active_test_group = g
+            except Exception:
+                pass
+            was_running = bool(getattr(self, "is_running", False))
+            if was_running and keep_proxy:
+                if reason:
+                    self.log("切换节点（%s）：%s" % (reason, node.get("name") or ""))
+                else:
+                    self.log("切换节点：%s" % (node.get("name") or ""))
+                self._kill_cores_keep_proxy()
+                # 直接走启动核心路径，但跳过「已在运行」拦截
+                prev = self.is_running
+                self.is_running = False
+                try:
+                    self.start_proxy()
+                finally:
+                    # start_proxy 成功会设 is_running
+                    pass
+                return bool(getattr(self, "is_running", False))
+            elif was_running and not keep_proxy:
+                try:
+                    self.stop_proxy()
+                except Exception:
+                    pass
+                try:
+                    self.start_proxy()
+                except Exception:
+                    pass
+                return bool(getattr(self, "is_running", False))
+            else:
+                # 未运行仅切换选中
+                self.log("已选择节点：%s（未启动）" % (node.get("name") or ""))
+                try:
+                    self.refresh_node_list(keep_selection=True, resort=False)
+                except Exception:
+                    pass
+                return True
+        finally:
+            self._switching_node = False
+
+    def _auto_failover_next(self):
+        """探测失败后按延迟依次尝试下一个可用节点（保留手动选择能力）。"""
+        if not getattr(self, "is_running", False):
+            return
+        if getattr(self, "_failover_running", False):
+            return
+        # 用户刚手动确认节点后短时间内不抢切
+        try:
+            import time as _t
+            if _t.time() - float(getattr(self, "_manual_select_ts", 0) or 0) < 8:
+                self.log("已保留手动选择节点，暂不自动切换")
+                return
+        except Exception:
+            pass
+        self._failover_running = True
+        try:
+            tried = getattr(self, "_failover_tried", None)
+            if not isinstance(tried, set):
+                tried = set()
+                self._failover_tried = tried
+            cur = self.current_node
+            try:
+                if cur:
+                    tried.add(node_key(cur))
+            except Exception:
+                pass
+            candidates = self._sorted_nodes_by_latency()
+            nxt = None
+            for n in candidates:
+                try:
+                    k = node_key(n)
+                except Exception:
+                    continue
+                if k in tried:
+                    continue
+                lat = self._node_latency_key(n)
+                if lat >= 10**9:
+                    continue
+                nxt = n
+                break
+            if not nxt:
+                self.log("警告：已无更多低延迟节点可自动切换")
+                return
+            try:
+                tried.add(node_key(nxt))
+            except Exception:
+                pass
+            # 限制单轮自动切换次数
+            if len(tried) > 8:
+                self.log("警告：自动切换次数已达上限，请手动选择节点")
+                return
+            self.log(
+                "节点不可用，自动切换至下一低延迟：%s（%sms）"
+                % (nxt.get("name") or "", self._node_latency_key(nxt))
+            )
+            self.switch_to_node(nxt, reason="自动故障转移", keep_proxy=True)
+        finally:
+            self._failover_running = False
+
     def _post_start_probe(self):
         """启动后经本地代理探测外网；失败仅提示，不停止代理。"""
         try:
@@ -9194,12 +9366,21 @@ class App(ctk.CTk):
                         last_err = e
                         continue
                 if ok:
+                    # 成功则清空本轮失败尝试记录
+                    try:
+                        self._failover_tried = set()
+                    except Exception:
+                        pass
                     self.after(0, lambda c=code: self.log("代理连通探测：OK (%s)" % c))
                 else:
                     err = str(last_err)[:140] if last_err else "unknown"
                     self.after(0, lambda e=err: self.log(
-                        "警告：连通探测未通过：%s（代理仍保持运行，可浏览器实测）" % e
+                        "警告：连通探测未通过：%s（将尝试自动切换节点）" % e
                     ))
+                    try:
+                        self.after(600, self._auto_failover_next)
+                    except Exception:
+                        pass
                     try:
                         # 核心原始日志只追加到文件，不刷界面
                         ep = Path(getattr(self, "logs_dir", self.core_dir)) / "xray-error.log"
@@ -9219,25 +9400,119 @@ class App(ctk.CTk):
 
         Thread(target=_work, daemon=True).start()
     def _update_start_btn_state(self, running: bool = None):
-        """启动键：未运行 ▷ 蓝；运行中 ▶ 绿。停止键保持 ■ 红。"""
+        """启动键：未运行 蓝；运行中 绿。停止键保持红。"""
         if running is None:
             running = bool(getattr(self, "is_running", False))
         try:
             if not hasattr(self, "start_btn") or self.start_btn is None:
                 return
+            img = None
             if running:
-                self.start_btn.configure(text="▶", fg_color="#16A34A", hover_color="#15803D")
+                img = getattr(self, "_ico_running", None) or getattr(self, "_ico_start", None)
+                self.start_btn.configure(
+                    text="" if img else "▶",
+                    image=img,
+                    fg_color="#16A34A",
+                    hover_color="#15803D",
+                )
             else:
-                self.start_btn.configure(text="▷", fg_color="#2563EB", hover_color="#1D4ED8")
+                img = getattr(self, "_ico_start", None)
+                self.start_btn.configure(
+                    text="" if img else "▷",
+                    image=img,
+                    fg_color="#2563EB",
+                    hover_color="#1D4ED8",
+                )
             try:
-                self._bind_hover_tip(self.start_btn, "停止后可再启动" if running else "启动代理")
+                self._bind_hover_tip(
+                    self.start_btn,
+                    "运行中" if running else "启动代理",
+                    delay_ms=2000,
+                )
             except Exception:
                 pass
         except Exception:
             pass
 
 
-    def _bind_hover_tip(self, widget, text: str, delay_ms: int = 3000):
+
+    def _init_action_icons(self, size: int = 22):
+        """加载或生成加粗操作图标（测速全部/所选、启动、停止）。"""
+        try:
+            from PIL import Image, ImageDraw
+            import math as _math
+        except Exception:
+            return
+
+        def _gen(kind: str):
+            s = 64
+            img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            cx = cy = s // 2
+            if kind == "test_all":
+                d.arc([8, 10, 56, 58], start=200, end=340, fill=(255, 255, 255, 255), width=7)
+                for ang_deg in (210, 270, 330):
+                    a = _math.radians(ang_deg)
+                    d.line(
+                        [
+                            (cx + 18 * _math.cos(a), cy + 18 * _math.sin(a)),
+                            (cx + 26 * _math.cos(a), cy + 26 * _math.sin(a)),
+                        ],
+                        fill=(255, 255, 255, 255),
+                        width=3,
+                    )
+                a = _math.radians(300)
+                d.line(
+                    [(cx, cy + 4), (cx + 16 * _math.cos(a), cy + 16 * _math.sin(a))],
+                    fill=(255, 255, 255, 255),
+                    width=4,
+                )
+                d.ellipse([cx - 4, cy, cx + 4, cy + 8], fill=(255, 255, 255, 255))
+            elif kind == "test_group":
+                d.polygon(
+                    [(38, 6), (16, 34), (30, 34), (22, 58), (50, 26), (34, 26)],
+                    fill=(255, 255, 255, 255),
+                )
+            elif kind in ("start", "running"):
+                d.polygon([(20, 12), (20, 52), (50, 32)], fill=(255, 255, 255, 255))
+            elif kind == "stop":
+                d.rounded_rectangle([18, 18, 46, 46], radius=3, fill=(255, 255, 255, 255))
+            return img
+
+        def _to_ctk(im):
+            try:
+                return ctk.CTkImage(light_image=im, dark_image=im, size=(size, size))
+            except Exception:
+                return None
+
+        # 优先读 assets，缺失则内存生成（单文件也可用）
+        folder = None
+        try:
+            base = Path(getattr(self, "base_dir", None) or get_base_dir())
+            for c in (base / "assets", get_base_dir() / "assets"):
+                if c.is_dir():
+                    folder = c
+                    break
+        except Exception:
+            folder = None
+
+        def _load_or_gen(name, kind):
+            if folder is not None:
+                fp = folder / name
+                if fp.exists():
+                    try:
+                        return _to_ctk(Image.open(fp).convert("RGBA"))
+                    except Exception:
+                        pass
+            return _to_ctk(_gen(kind))
+
+        self._ico_test_all = _load_or_gen("icon_test_all.png", "test_all")
+        self._ico_test_group = _load_or_gen("icon_test_group.png", "test_group")
+        self._ico_start = _load_or_gen("icon_start.png", "start")
+        self._ico_stop = _load_or_gen("icon_stop.png", "stop")
+        self._ico_running = _load_or_gen("icon_running.png", "running") or self._ico_start
+
+    def _bind_hover_tip(self, widget, text: str, delay_ms: int = 2000):
         """鼠标悬停 delay_ms 后显示提示，移出即消失。"""
         if widget is None:
             return
