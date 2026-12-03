@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.9"
+APP_VERSION = "0.27.10"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -508,20 +508,25 @@ def parse_vmess(link: str) -> dict | None:
     try:
         raw = link[8:]
         data = json.loads(b64_decode(raw))
+        net = (data.get("net") or "tcp")
+        if str(net).lower() == "websocket":
+            net = "ws"
         return {
             "protocol": "vmess",
             "name": data.get("ps") or data.get("remark") or "vmess",
-            "address": data.get("add") or data.get("address"),
+            "address": data.get("add") or data.get("address") or data.get("host") or "",
             "port": int(data.get("port", 443)),
             "uuid": data.get("id"),
             "alterId": int(data.get("aid", 0)),
-            "security": data.get("scy") or data.get("security") or "auto",
-            "network": data.get("net") or "tcp",
+            "security": data.get("scy") or "auto",
+            "network": net or "tcp",
             "type": data.get("type") or "none",
             "host": data.get("host") or "",
-            "path": data.get("path") or "",
+            "path": data.get("path") or "/",
             "tls": data.get("tls") or "",
             "sni": data.get("sni") or data.get("host") or "",
+            "fp": data.get("fp") or "chrome",
+            "alpn": data.get("alpn") or "",
             "raw": link,
             "latency": None,
         }
@@ -1219,12 +1224,19 @@ def build_outbound(node: dict) -> dict:
                         },
                     }
                 }
+        addr = str(
+            node.get("address") or node.get("add") or node.get("host") or node.get("server") or ""
+        ).strip()
+        if not uid:
+            raise ValueError("VMess 节点缺少 UUID")
+        if not addr:
+            raise ValueError("VMess 节点缺少地址")
         return {
             "tag": "proxy",
             "protocol": "vmess",
             "settings": {
                 "vnext": [{
-                    "address": str(node.get("address") or "").strip(),
+                    "address": addr,
                     "port": port_i,
                     "users": [user],
                 }]
@@ -1646,34 +1658,43 @@ class App(ctk.CTk):
         self.mode_combo.pack(side="left", padx=(2, 4))
         right2 = ctk.CTkFrame(row2, fg_color="transparent")
         right2.pack(side="right")
+        _ib_w, _ib_h = 36, 36
+        _ib_font = ("Segoe UI Symbol", 15)
         self.test_all_btn = ctk.CTkButton(
-            right2, text="↻", width=42, height=32,
+            right2, text="↻", width=_ib_w, height=_ib_h,
             fg_color="#2563EB", hover_color="#1D4ED8",
-            font=("Segoe UI Symbol", 18),
+            font=_ib_font, corner_radius=8,
             command=self.test_all_thread,
         )
         self.test_all_btn.pack(side="left", padx=2)
         self.test_group_btn = ctk.CTkButton(
-            right2, text="⚡", width=42, height=32,
+            right2, text="↯", width=_ib_w, height=_ib_h,
             fg_color="#0D9488", hover_color="#0F766E",
-            font=("Segoe UI Emoji", 16),
+            font=_ib_font, corner_radius=8,
             command=self.test_current_group_thread,
         )
         self.test_group_btn.pack(side="left", padx=2)
         self.start_btn = ctk.CTkButton(
-            right2, text="▷", width=48, height=32,
+            right2, text="▷", width=_ib_w, height=_ib_h,
             fg_color="#2563EB", hover_color="#1D4ED8",
-            font=("Segoe UI Symbol", 18),
+            font=_ib_font, corner_radius=8,
             command=self.start_proxy_thread,
         )
         self.start_btn.pack(side="left", padx=(8, 2))
         self.stop_btn = ctk.CTkButton(
-            right2, text="■", width=48, height=32,
+            right2, text="■", width=_ib_w, height=_ib_h,
             fg_color="#DC2626", hover_color="#B91C1C",
-            font=("Segoe UI Symbol", 16),
+            font=_ib_font, corner_radius=8,
             command=self.stop_proxy,
         )
         self.stop_btn.pack(side="left", padx=(2, 0))
+        try:
+            self._bind_hover_tip(self.test_all_btn, "测速全部")
+            self._bind_hover_tip(self.test_group_btn, "测速所选分组")
+            self._bind_hover_tip(self.start_btn, "启动代理")
+            self._bind_hover_tip(self.stop_btn, "停止代理")
+        except Exception:
+            pass
 
         # 兼容旧引用
         self.add_sub_btn = self.sub_menu_btn
@@ -9045,6 +9066,53 @@ class App(ctk.CTk):
         finally:
             self._restarting = False
 
+    def _watch_core_alive(self):
+        """启动后检查核心是否仍在运行；异常退出时提示（不自动反复弹窗）。"""
+        if not getattr(self, "is_running", False):
+            return
+        dead = False
+        try:
+            xp = getattr(self, "xray_process", None)
+            if xp is not None and xp.poll() is not None:
+                dead = True
+            sp = getattr(self, "singbox_process", None)
+            if sp is not None and sp.poll() is not None and str(getattr(self, "proxy_core", "")).lower().startswith("sing"):
+                dead = True
+            mp = getattr(self, "mihomo_process", None)
+            if mp is not None and mp.poll() is not None and str(getattr(self, "proxy_core", "")).lower().startswith("mihomo"):
+                dead = True
+        except Exception:
+            dead = False
+        if dead:
+            self.log("警告：核心进程已退出，代理可能不可用（请查看日志或更换节点）")
+            try:
+                err = self.read_xray_error() if hasattr(self, "read_xray_error") else ""
+                if err:
+                    for ln in err.strip().splitlines()[-6:]:
+                        self.log("  " + ln[:200])
+            except Exception:
+                pass
+            # 不自动 stop，避免与用户操作打架；标记状态
+            try:
+                socks, http_p = self.get_ports()
+                import socket as _s
+                ss = _s.socket(_s.AF_INET, _s.SOCK_STREAM)
+                ss.settimeout(0.3)
+                try:
+                    port_ok = ss.connect_ex(("127.0.0.1", int(http_p))) == 0
+                finally:
+                    ss.close()
+                if not port_ok:
+                    self.log("警告：本地端口未监听，建议点 ■ 停止后换节点再启动")
+            except Exception:
+                pass
+            return
+        # 再观察一次
+        try:
+            self.after(4000, self._watch_core_alive)
+        except Exception:
+            pass
+
     def _post_start_probe(self):
         """启动后经本地代理探测外网；失败仅提示，不停止代理。"""
         try:
@@ -9073,12 +9141,19 @@ class App(ctk.CTk):
         def _work():
             try:
                 import time as _time
-                _time.sleep(2.2)
+                _time.sleep(1.5)
                 # 先确认本地 HTTP 入站端口已监听
                 try:
                     import socket as _s
                     ok_port = False
-                    for _ in range(10):
+                    for _ in range(16):
+                        # 核心若已退出则不必空等
+                        try:
+                            xp = getattr(self, "xray_process", None)
+                            if xp is not None and xp.poll() is not None:
+                                break
+                        except Exception:
+                            pass
                         ss = _s.socket(_s.AF_INET, _s.SOCK_STREAM)
                         ss.settimeout(0.4)
                         try:
@@ -9087,11 +9162,12 @@ class App(ctk.CTk):
                                 break
                         finally:
                             ss.close()
-                        _time.sleep(0.25)
+                        _time.sleep(0.3)
                     if not ok_port:
                         self.after(0, lambda: self.log(
-                            "警告：本地 HTTP 端口 %s 未监听（核心可能未就绪）" % http_port
+                            "警告：本地 HTTP 端口 %s 未监听（核心可能未就绪或已退出）" % http_port
                         ))
+                        return
                 except Exception:
                     pass
                 import urllib.request
@@ -9153,6 +9229,75 @@ class App(ctk.CTk):
                 self.start_btn.configure(text="▶", fg_color="#16A34A", hover_color="#15803D")
             else:
                 self.start_btn.configure(text="▷", fg_color="#2563EB", hover_color="#1D4ED8")
+            try:
+                self._bind_hover_tip(self.start_btn, "停止后可再启动" if running else "启动代理")
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+
+    def _bind_hover_tip(self, widget, text: str, delay_ms: int = 3000):
+        """鼠标悬停 delay_ms 后显示提示，移出即消失。"""
+        if widget is None:
+            return
+        state = {"after": None, "tip": None}
+
+        def _hide():
+            try:
+                if state["after"] is not None:
+                    widget.after_cancel(state["after"])
+            except Exception:
+                pass
+            state["after"] = None
+            try:
+                if state["tip"] is not None:
+                    state["tip"].destroy()
+            except Exception:
+                pass
+            state["tip"] = None
+
+        def _show():
+            state["after"] = None
+            try:
+                if state["tip"] is not None:
+                    return
+                import tkinter as tk
+                tip = tk.Toplevel(widget)
+                tip.wm_overrideredirect(True)
+                tip.attributes("-topmost", True)
+                try:
+                    tip.wm_attributes("-alpha", 0.92)
+                except Exception:
+                    pass
+                lbl = tk.Label(
+                    tip, text=text, justify="left",
+                    background="#111827", foreground="#F9FAFB",
+                    font=("Microsoft YaHei UI", 10),
+                    padx=8, pady=4,
+                )
+                lbl.pack()
+                x = widget.winfo_rootx() + 8
+                y = widget.winfo_rooty() + widget.winfo_height() + 6
+                tip.geometry("+%d+%d" % (x, y))
+                state["tip"] = tip
+            except Exception:
+                state["tip"] = None
+
+        def _enter(_e=None):
+            _hide()
+            try:
+                state["after"] = widget.after(int(delay_ms), _show)
+            except Exception:
+                pass
+
+        def _leave(_e=None):
+            _hide()
+
+        try:
+            widget.bind("<Enter>", _enter, add="+")
+            widget.bind("<Leave>", _leave, add="+")
+            widget.bind("<ButtonPress>", lambda e: _hide(), add="+")
         except Exception:
             pass
 
@@ -9602,6 +9747,10 @@ class App(ctk.CTk):
                 self.log("代理已启动" + ("（sing-box TUN）" if getattr(self, "tun_enabled", False) else ""))
                 try:
                     self._tray_notify("Mobility", "代理已连接")
+                except Exception:
+                    pass
+                try:
+                    self.after(2500, self._watch_core_alive)
                 except Exception:
                     pass
                 try:
