@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.13"
+APP_VERSION = "0.27.14"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1594,8 +1594,11 @@ class App(ctk.CTk):
         bar_inner = ctk.CTkFrame(bar, fg_color="transparent")
         bar_inner.pack(fill="x", padx=8, pady=6)
 
-        # 第一行：订阅 + URL（伸展）+ 加载/菜单
-        row1 = ctk.CTkFrame(bar_inner, fg_color="transparent")
+        # 左侧：两行控件；右侧：2x4 图标（不挤占节点区）
+        left_col = ctk.CTkFrame(bar_inner, fg_color="transparent")
+        left_col.pack(side="left", fill="x", expand=True)
+
+        row1 = ctk.CTkFrame(left_col, fg_color="transparent")
         row1.pack(fill="x", pady=(0, 6))
         ctk.CTkLabel(row1, text="订阅", font=("Microsoft YaHei UI", 13, "bold")).pack(side="left")
         self.sub_select = ctk.CTkComboBox(
@@ -1604,53 +1607,11 @@ class App(ctk.CTk):
         )
         self.sub_select.set("（无订阅）")
         self.sub_select.pack(side="left", padx=(6, 4))
-        # 右侧按钮先 pack，URL 再 fill 中间剩余空间，一直顶到「加载」前
-        try:
-            self._init_action_icons(20)
-        except Exception:
-            pass
-        self.icon_grid = ctk.CTkFrame(row1, fg_color="transparent")
-        self.icon_grid.pack(side="right", padx=(6, 0))
-        _ib, _gap = 34, 4
-        soft, soft_h = "#5B8FB9", "#4A7FA8"
-        self.load_btn = ctk.CTkButton(
-            self.icon_grid, text="" if getattr(self, "_ico_load", None) else "载",
-            image=getattr(self, "_ico_load", None),
-            width=_ib, height=_ib, fg_color=soft, hover_color=soft_h,
-            corner_radius=8, command=self.load_nodes_thread,
+        self.url_box = ctk.CTkFrame(
+            row1, height=32, corner_radius=6,
+            fg_color=("#F1F5F9", "#1E293B"), border_width=1,
+            border_color=("#CBD5E1", "#334155"),
         )
-        self.load_btn.grid(row=0, column=0, padx=_gap, pady=(0, _gap))
-        self.sub_menu_btn = ctk.CTkButton(
-            self.icon_grid, text="" if getattr(self, "_ico_sub_mgr", None) else "订",
-            image=getattr(self, "_ico_sub_mgr", None),
-            width=_ib, height=_ib, fg_color=soft, hover_color=soft_h,
-            corner_radius=8, command=self.open_sub_menu,
-        )
-        self.sub_menu_btn.grid(row=0, column=1, padx=_gap, pady=(0, _gap))
-        self.node_menu_btn = ctk.CTkButton(
-            self.icon_grid, text="" if getattr(self, "_ico_node_tools", None) else "工",
-            image=getattr(self, "_ico_node_tools", None),
-            width=_ib, height=_ib, fg_color=soft, hover_color=soft_h,
-            corner_radius=8, command=self.open_node_menu,
-        )
-        self.node_menu_btn.grid(row=0, column=2, padx=_gap, pady=(0, _gap))
-        self.import_menu_btn = ctk.CTkButton(
-            self.icon_grid, text="" if getattr(self, "_ico_import", None) else "导",
-            image=getattr(self, "_ico_import", None),
-            width=_ib, height=_ib, fg_color=soft, hover_color=soft_h,
-            corner_radius=8, command=self.open_import_menu,
-        )
-        self.import_menu_btn.grid(row=0, column=3, padx=_gap, pady=(0, _gap))
-        try:
-            self._bind_hover_tip(self.load_btn, "加载订阅", delay_ms=1000)
-            self._bind_hover_tip(self.sub_menu_btn, "订阅管理", delay_ms=1000)
-            self._bind_hover_tip(self.node_menu_btn, "节点工具", delay_ms=1000)
-            self._bind_hover_tip(self.import_menu_btn, "导入", delay_ms=1000)
-        except Exception:
-            pass
-        self.url_box = ctk.CTkFrame(row1, height=32, corner_radius=6,
-                                    fg_color=("#F1F5F9", "#1E293B"), border_width=1,
-                                    border_color=("#CBD5E1", "#334155"))
         self.url_box.pack(side="left", fill="x", expand=True, padx=(4, 6))
         self.url_box.pack_propagate(False)
         self.entry = ctk.CTkEntry(
@@ -1666,71 +1627,62 @@ class App(ctk.CTk):
         )
         self.clear_url_btn.pack(side="right", padx=(0, 4), pady=2)
 
-        # 第二行：左侧测速 + 右侧并发/模式/启动/停止
-        row2 = ctk.CTkFrame(bar_inner, fg_color="transparent")
+        row2 = ctk.CTkFrame(left_col, fg_color="transparent")
         row2.pack(fill="x")
-        left2 = ctk.CTkFrame(row2, fg_color="transparent")
-        left2.pack(side="left")
-        ctk.CTkLabel(left2, text="并发", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(4, 2))
-        self.workers_combo = ctk.CTkComboBox(left2, width=72, height=30, values=TEST_WORKERS_OPTIONS, state="readonly")
+        ctk.CTkLabel(row2, text="并发", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(4, 2))
+        self.workers_combo = ctk.CTkComboBox(
+            row2, width=72, height=30, values=TEST_WORKERS_OPTIONS, state="readonly"
+        )
         self.workers_combo.set(str(TEST_WORKERS_DEFAULT))
         self.workers_combo.pack(side="left", padx=2)
-        ctk.CTkLabel(left2, text="模式", font=("Microsoft YaHei UI", 13)).pack(side="left", padx=(10, 2))
+        ctk.CTkLabel(row2, text="模式", font=("Microsoft YaHei UI", 13)).pack(side="left", padx=(10, 2))
         self.mode_combo = ctk.CTkComboBox(
-            left2, width=120, height=30, values=PROXY_MODES, state="readonly",
+            row2, width=120, height=30, values=PROXY_MODES, state="readonly",
             command=self.on_mode_change, font=("Microsoft YaHei UI", 13),
         )
         self.mode_combo.set(PROXY_MODE_DEFAULT)
         self.mode_combo.pack(side="left", padx=(2, 4))
-        right2 = ctk.CTkFrame(row2, fg_color="transparent")
-        right2.pack(side="right")
-        _ib_w = _ib_h = 34
-        _gap = 4
+
         try:
             self._init_action_icons(20)
         except Exception:
             pass
+        self.icon_grid = ctk.CTkFrame(bar_inner, fg_color="transparent")
+        self.icon_grid.pack(side="right", padx=(8, 0))
+        _ib, _gap = 34, 4
         soft, soft_h = "#5B8FB9", "#4A7FA8"
-        parent_icons = getattr(self, "icon_grid", None) or right2
-        _img_all = getattr(self, "_ico_test_all", None)
-        _img_grp = getattr(self, "_ico_test_group", None)
-        _img_start = getattr(self, "_ico_start", None)
-        _img_stop = getattr(self, "_ico_stop", None)
-        self.test_group_btn = ctk.CTkButton(
-            parent_icons, text="" if _img_grp else "Z",
-            image=_img_grp, width=_ib_w, height=_ib_h,
-            fg_color=soft, hover_color=soft_h,
-            corner_radius=8, command=self.test_current_group_thread,
-        )
-        self.test_all_btn = ctk.CTkButton(
-            parent_icons, text="" if _img_all else "R",
-            image=_img_all, width=_ib_w, height=_ib_h,
-            fg_color=soft, hover_color=soft_h,
-            corner_radius=8, command=self.test_all_thread,
-        )
-        self.start_btn = ctk.CTkButton(
-            parent_icons, text="" if _img_start else ">",
-            image=_img_start, width=_ib_w, height=_ib_h,
-            fg_color=soft, hover_color=soft_h,
-            corner_radius=8, command=self.start_proxy_thread,
-        )
-        self.stop_btn = ctk.CTkButton(
-            parent_icons, text="" if _img_stop else "S",
-            image=_img_stop, width=_ib_w, height=_ib_h,
-            fg_color="#DC2626", hover_color="#B91C1C",
-            corner_radius=8, command=self.stop_proxy,
-        )
-        if parent_icons is getattr(self, "icon_grid", None):
-            self.test_group_btn.grid(row=1, column=0, padx=_gap, pady=0)
-            self.test_all_btn.grid(row=1, column=1, padx=_gap, pady=0)
-            self.start_btn.grid(row=1, column=2, padx=_gap, pady=0)
-            self.stop_btn.grid(row=1, column=3, padx=_gap, pady=0)
-        else:
-            self.test_group_btn.pack(side="left", padx=_gap)
-            self.test_all_btn.pack(side="left", padx=_gap)
-            self.start_btn.pack(side="left", padx=_gap)
-            self.stop_btn.pack(side="left", padx=_gap)
+        def _ico_btn(img, fallback, cmd, stop=False):
+            return ctk.CTkButton(
+                self.icon_grid,
+                text="" if img else fallback,
+                image=img,
+                width=_ib, height=_ib,
+                fg_color=("#DC2626" if stop else soft),
+                hover_color=("#B91C1C" if stop else soft_h),
+                corner_radius=8,
+                command=cmd,
+            )
+        self.load_btn = _ico_btn(getattr(self, "_ico_load", None), "载", self.load_nodes_thread)
+        self.sub_menu_btn = _ico_btn(getattr(self, "_ico_sub_mgr", None), "订", self.open_sub_menu)
+        self.node_menu_btn = _ico_btn(getattr(self, "_ico_node_tools", None), "工", self.open_node_menu)
+        self.import_menu_btn = _ico_btn(getattr(self, "_ico_import", None), "导", self.open_import_menu)
+        self.test_group_btn = _ico_btn(getattr(self, "_ico_test_group", None), "Z", self.test_current_group_thread)
+        self.test_all_btn = _ico_btn(getattr(self, "_ico_test_all", None), "R", self.test_all_thread)
+        self.start_btn = _ico_btn(getattr(self, "_ico_start", None), ">", self.start_proxy_thread)
+        self.stop_btn = _ico_btn(getattr(self, "_ico_stop", None), "S", self.stop_proxy, stop=True)
+        self.load_btn.grid(row=0, column=0, padx=_gap, pady=(0, _gap))
+        self.sub_menu_btn.grid(row=0, column=1, padx=_gap, pady=(0, _gap))
+        self.node_menu_btn.grid(row=0, column=2, padx=_gap, pady=(0, _gap))
+        self.import_menu_btn.grid(row=0, column=3, padx=_gap, pady=(0, _gap))
+        self.test_group_btn.grid(row=1, column=0, padx=_gap, pady=0)
+        self.test_all_btn.grid(row=1, column=1, padx=_gap, pady=0)
+        self.start_btn.grid(row=1, column=2, padx=_gap, pady=0)
+        self.stop_btn.grid(row=1, column=3, padx=_gap, pady=0)
         try:
+            self._bind_hover_tip(self.load_btn, "加载订阅", delay_ms=1000)
+            self._bind_hover_tip(self.sub_menu_btn, "订阅管理", delay_ms=1000)
+            self._bind_hover_tip(self.node_menu_btn, "节点工具", delay_ms=1000)
+            self._bind_hover_tip(self.import_menu_btn, "导入", delay_ms=1000)
             self._bind_hover_tip(self.test_group_btn, "测速所选分组", delay_ms=1000)
             self._bind_hover_tip(self.test_all_btn, "测速全部", delay_ms=1000)
             self._bind_hover_tip(self.start_btn, "启动代理", delay_ms=1000)
@@ -1797,8 +1749,12 @@ class App(ctk.CTk):
                                              text_color=("gray40", "gray60"))
         self.node_count_label.pack(anchor="w", padx=10)
 
-        self.node_list = ctk.CTkScrollableFrame(left, height=400)
+        self.node_list = ctk.CTkScrollableFrame(left, height=280)
         self.node_list.pack(fill="both", expand=True, padx=6, pady=(0, 8))
+        try:
+            left.pack_propagate(True)
+        except Exception:
+            pass
         self._node_buttons = []
         self._selected_label = None
 
@@ -1960,7 +1916,11 @@ class App(ctk.CTk):
         try:
             mid.pack_forget()
             log_frame.pack_forget()
-            log_frame.pack(side="bottom", fill="x", pady=(6, 0))
+            stats.pack_forget()
+            bar.pack_forget()
+            bar.pack(fill="x", pady=(0, 4))
+            stats.pack(fill="x", pady=(2, 6))
+            log_frame.pack(side="bottom", fill="x", expand=False, pady=(6, 0))
             mid.pack(fill="both", expand=True, pady=4)
         except Exception:
             pass
