@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.8"
+APP_VERSION = "0.27.9"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1647,20 +1647,31 @@ class App(ctk.CTk):
         right2 = ctk.CTkFrame(row2, fg_color="transparent")
         right2.pack(side="right")
         self.test_all_btn = ctk.CTkButton(
-            right2, text="测速全部", width=88, height=30,
-            fg_color="#2563EB", command=self.test_all_thread,
+            right2, text="↻", width=42, height=32,
+            fg_color="#2563EB", hover_color="#1D4ED8",
+            font=("Segoe UI Symbol", 18),
+            command=self.test_all_thread,
         )
         self.test_all_btn.pack(side="left", padx=2)
         self.test_group_btn = ctk.CTkButton(
-            right2, text="测速所选分组", width=110, height=30,
-            fg_color="#0D9488", command=self.test_current_group_thread,
+            right2, text="⚡", width=42, height=32,
+            fg_color="#0D9488", hover_color="#0F766E",
+            font=("Segoe UI Emoji", 16),
+            command=self.test_current_group_thread,
         )
         self.test_group_btn.pack(side="left", padx=2)
-        self.start_btn = ctk.CTkButton(right2, text="启动", width=72, height=32, command=self.start_proxy_thread)
+        self.start_btn = ctk.CTkButton(
+            right2, text="▷", width=48, height=32,
+            fg_color="#2563EB", hover_color="#1D4ED8",
+            font=("Segoe UI Symbol", 18),
+            command=self.start_proxy_thread,
+        )
         self.start_btn.pack(side="left", padx=(8, 2))
         self.stop_btn = ctk.CTkButton(
-            right2, text="停止", width=72, height=32,
-            fg_color="#DC2626", hover_color="#B91C1C", command=self.stop_proxy
+            right2, text="■", width=48, height=32,
+            fg_color="#DC2626", hover_color="#B91C1C",
+            font=("Segoe UI Symbol", 16),
+            command=self.stop_proxy,
         )
         self.stop_btn.pack(side="left", padx=(2, 0))
 
@@ -1736,7 +1747,7 @@ class App(ctk.CTk):
         right_wrap.pack_propagate(False)
         right = ctk.CTkScrollableFrame(right_wrap, width=230)
         right.pack(fill="both", expand=True)
-        ctk.CTkLabel(right, text="设置", font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w", padx=8, pady=(6, 6))
+        ctk.CTkLabel(right, text="⚙ 设置", font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w", padx=8, pady=(6, 6))
 
         self.tray_check = ctk.CTkCheckBox(right, text="关闭到托盘", command=self.on_tray_option)
         self.tray_check.select()
@@ -4156,6 +4167,10 @@ class App(ctk.CTk):
                 did_stop = True
                 self.is_running = False
                 try:
+                    self.after(0, lambda: self._update_start_btn_state(False))
+                except Exception:
+                    pass
+                try:
                     self.after(0, self.restore_proxy_backup)
                 except Exception:
                     pass
@@ -4202,6 +4217,10 @@ class App(ctk.CTk):
                 if getattr(self, "proxy_core", "").lower().startswith("sing") or getattr(self, "tun_enabled", False):
                     self.is_running = False
                     try:
+                        self.after(0, lambda: self._update_start_btn_state(False))
+                    except Exception:
+                        pass
+                    try:
                         self.after(0, self.restore_proxy_backup)
                     except Exception:
                         pass
@@ -4247,6 +4266,10 @@ class App(ctk.CTk):
                 did_stop = True
                 if str(getattr(self, "proxy_core", "")).lower().startswith("mihomo"):
                     self.is_running = False
+                    try:
+                        self.after(0, lambda: self._update_start_btn_state(False))
+                    except Exception:
+                        pass
                     try:
                         self.after(0, self.restore_proxy_backup)
                     except Exception:
@@ -4948,6 +4971,10 @@ class App(ctk.CTk):
             if isinstance(n, dict):
                 n["_group"] = group_name
                 n["group"] = group_name
+        try:
+            self._active_test_group = group_name
+        except Exception:
+            pass
         # 与已有节点合并，绝不整体覆盖
         seen = set()
         merged = []
@@ -6979,9 +7006,30 @@ class App(ctk.CTk):
             if node:
                 g = (node.get("_group") or node.get("group") or "未分组").strip() or "未分组"
         if not g:
-            self.log("请先点击要测速的分组栏，再点「当前分组测速」")
+            self.log("请先点击要测速的分组栏，再点 ⚡")
             return
+        try:
+            g2 = normalize_group_name(g, local=g.startswith("本地"))
+            if g2:
+                g = g2
+        except Exception:
+            pass
         self._active_test_group = g
+        cnt = 0
+        for n in self.nodes:
+            if not isinstance(n, dict):
+                continue
+            gg = (n.get("_group") or n.get("group") or "").strip()
+            try:
+                ggn = normalize_group_name(gg, local=gg.startswith("本地")) or gg
+            except Exception:
+                ggn = gg
+            if gg == g or ggn == g:
+                cnt += 1
+        self.log("开始测速所选分组：%s（%d 个节点）" % (g, cnt))
+        if cnt <= 0:
+            self.log("该分组下没有节点，请重新点击分组栏后再试")
+            return
         Thread(target=lambda gg=g: self.test_all(only_filtered=False, only_group=gg), daemon=True).start()
 
     def test_all(self, only_filtered: bool = False, only_group: str | None = None):
@@ -7014,12 +7062,22 @@ class App(ctk.CTk):
 
         if only_group:
             g0 = str(only_group).strip()
-            targets = [
-                (i, n) for i, n in targets
-                if ((n.get("_group") or n.get("group") or "").strip() or "未分组") == g0
-            ]
-            self._last_tested_group = g0
-            self.log("仅测速当前分组：%s（%s 个）" % (g0, len(targets)))
+            try:
+                g0n = normalize_group_name(g0, local=g0.startswith("本地")) or g0
+            except Exception:
+                g0n = g0
+            def _gmatch(n):
+                gg = ((n.get("_group") or n.get("group") or "").strip() or "未分组")
+                if gg == g0 or gg == g0n:
+                    return True
+                try:
+                    ggn = normalize_group_name(gg, local=gg.startswith("本地")) or gg
+                except Exception:
+                    ggn = gg
+                return ggn == g0 or ggn == g0n
+            targets = [(i, n) for i, n in targets if _gmatch(n)]
+            self._last_tested_group = g0n
+            self.log("仅测速当前分组：%s（%s 个）" % (g0n, len(targets)))
         else:
             self._last_tested_group = None
 
@@ -9084,6 +9142,20 @@ class App(ctk.CTk):
                 self.after(0, lambda: self.log("警告：连通探测异常：%s（代理仍保持运行）" % str(e)[:120]))
 
         Thread(target=_work, daemon=True).start()
+    def _update_start_btn_state(self, running: bool = None):
+        """启动键：未运行 ▷ 蓝；运行中 ▶ 绿。停止键保持 ■ 红。"""
+        if running is None:
+            running = bool(getattr(self, "is_running", False))
+        try:
+            if not hasattr(self, "start_btn") or self.start_btn is None:
+                return
+            if running:
+                self.start_btn.configure(text="▶", fg_color="#16A34A", hover_color="#15803D")
+            else:
+                self.start_btn.configure(text="▷", fg_color="#2563EB", hover_color="#1D4ED8")
+        except Exception:
+            pass
+
     def start_proxy_thread(self):
         if self.is_running:
             self.log("代理已在运行中，请先停止；或回车确认新节点以自动切换")
@@ -9226,6 +9298,10 @@ class App(ctk.CTk):
                 if self.apply_system_proxy_for_mode(http_port):
                     self.log(f"系统代理已设置 127.0.0.1:{http_port}")
                 self.is_running = True
+                try:
+                    self.after(0, lambda: self._update_start_btn_state(True))
+                except Exception:
+                    pass
                 self.after(0, lambda: self.status_label.configure(text="运行中", font=("Microsoft YaHei UI", 14, "bold"), text_color=("#16A34A", "#4ADE80")))
                 tun_s = " + TUN" if getattr(self, "tun_enabled", False) else ""
                 self.log(f"代理已启动（sing-box{tun_s}）")
@@ -9315,6 +9391,10 @@ class App(ctk.CTk):
                     if self.apply_system_proxy_for_mode(http_port):
                         self.log("系统代理已设置 127.0.0.1:%s" % http_port)
                 self.is_running = True
+                try:
+                    self.after(0, lambda: self._update_start_btn_state(True))
+                except Exception:
+                    pass
                 self.after(0, lambda: self.status_label.configure(
                     text="运行中", font=("Microsoft YaHei UI", 14, "bold"), text_color=("#16A34A", "#4ADE80")
                 ))
@@ -9511,6 +9591,10 @@ class App(ctk.CTk):
 
             if proxy_ok:
                 self.is_running = True
+                try:
+                    self.after(0, lambda: self._update_start_btn_state(True))
+                except Exception:
+                    pass
                 # 实时统计默认保持用户开关（不再因 TUN 强制关闭）
                 self.after(0, lambda: self.status_label.configure(
                     text="运行中", font=("Microsoft YaHei UI", 14, "bold"), text_color=("#16A34A", "#4ADE80")
@@ -9566,6 +9650,10 @@ class App(ctk.CTk):
             except Exception:
                 pass
         self.is_running = False
+        try:
+            self.after(0, lambda: self._update_start_btn_state(False))
+        except Exception:
+            pass
         self.tun_enabled = False
         try:
             if hasattr(self, "tun_check"):
