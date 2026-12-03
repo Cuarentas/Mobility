@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.6"
+APP_VERSION = "0.27.7"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -7291,6 +7291,15 @@ class App(ctk.CTk):
         config_path = self.core_dir / "config.json"
         with open(config_path, "w", encoding="utf-8") as f:
             json.dump(config, f, indent=2, ensure_ascii=False)
+        # 调试副本
+        try:
+            logs_dir = Path(getattr(self, "logs_dir", self.core_dir))
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            (logs_dir / "last-config.json").write_text(
+                json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+        except Exception:
+            pass
         return config_path
 
     def write_pac_file(self, port: int) -> Path:
@@ -8875,6 +8884,26 @@ class App(ctk.CTk):
             try:
                 import time as _time
                 _time.sleep(2.2)
+                # 先确认本地 HTTP 入站端口已监听
+                try:
+                    import socket as _s
+                    ok_port = False
+                    for _ in range(10):
+                        ss = _s.socket(_s.AF_INET, _s.SOCK_STREAM)
+                        ss.settimeout(0.4)
+                        try:
+                            if ss.connect_ex(("127.0.0.1", int(http_port))) == 0:
+                                ok_port = True
+                                break
+                        finally:
+                            ss.close()
+                        _time.sleep(0.25)
+                    if not ok_port:
+                        self.after(0, lambda: self.log(
+                            "警告：本地 HTTP 端口 %s 未监听（核心可能未就绪）" % http_port
+                        ))
+                except Exception:
+                    pass
                 import urllib.request
                 proxy = "http://127.0.0.1:%s" % int(http_port)
                 opener = urllib.request.build_opener(
@@ -8969,8 +8998,8 @@ class App(ctk.CTk):
                 self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
                 return
 
-        if not node.get("address") or not node.get("port"):
-            self.log("错误：节点地址或端口无效")
+        if not str(node.get("address") or "").strip() or not node.get("port"):
+            self.log("错误：节点地址或端口无效（address=%r port=%r）" % (node.get("address"), node.get("port")))
             self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
             return
 
