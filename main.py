@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.3"
+APP_VERSION = "0.27.4"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1152,29 +1152,61 @@ def build_outbound(node: dict) -> dict:
     protocol = (node.get("protocol") or "").lower()
 
     if protocol == "vmess":
-        user = {
-            "id": node["uuid"],
-            "alterId": node.get("alterId", 0),
-            "security": node.get("security", "auto"),
-        }
-        stream = {"network": node.get("network", "tcp")}
-        if node.get("tls") in ("tls", "xtls"):
+        enc = str(node.get("security") or node.get("scy") or "auto").strip() or "auto"
+        if enc.lower() in ("tls", "xtls", "reality"):
+            enc = "auto"
+        try:
+            aid = int(node.get("alterId") or 0)
+        except Exception:
+            aid = 0
+        uid = str(node.get("uuid") or node.get("id") or "").strip()
+        user = {"id": uid, "alterId": aid, "security": enc}
+        network = str(node.get("network") or "tcp").lower().strip() or "tcp"
+        if network == "websocket":
+            network = "ws"
+        stream = {"network": network}
+        tls_flag = str(node.get("tls") or "").lower().strip()
+        sni = (node.get("sni") or node.get("host") or node.get("address") or "")
+        fp = str(node.get("fp") or "chrome").strip() or "chrome"
+        need_tls = tls_flag in ("tls", "xtls", "true", "1") or bool(node.get("sni"))
+        if network == "ws" and tls_flag in ("", "none") and (node.get("host") or node.get("sni")):
+            need_tls = True
+        if need_tls:
             stream["security"] = "tls"
             stream["tlsSettings"] = {
-                "serverName": node.get("sni") or node.get("host") or node["address"],
+                "serverName": sni,
+                "fingerprint": fp if fp not in ("none", "0") else "chrome",
+                "allowInsecure": False,
             }
-        if node.get("network") == "ws":
-            stream["wsSettings"] = build_ws_settings(node, node.get("sni") or node.get("host") or node.get("address") or "")
-        if node.get("network") == "grpc":
-            stream["grpcSettings"] = {"serviceName": node.get("path") or ""}
-
+        if network == "ws":
+            stream["wsSettings"] = build_ws_settings(node, sni)
+        elif network == "grpc":
+            stream["grpcSettings"] = {
+                "serviceName": (node.get("path") or node.get("serviceName") or "").lstrip("/")
+            }
+        elif network == "tcp":
+            header_type = str(node.get("type") or node.get("headerType") or "").lower()
+            if header_type == "http":
+                stream["tcpSettings"] = {
+                    "header": {
+                        "type": "http",
+                        "request": {
+                            "path": [node.get("path") or "/"],
+                            "headers": {"Host": [node.get("host") or sni or ""]},
+                        },
+                    }
+                }
+        try:
+            port_i = int(node.get("port") or 443)
+        except Exception:
+            port_i = 443
         return {
             "tag": "proxy",
             "protocol": "vmess",
             "settings": {
                 "vnext": [{
-                    "address": node["address"],
-                    "port": node["port"],
+                    "address": str(node.get("address") or "").strip(),
+                    "port": port_i,
                     "users": [user],
                 }]
             },
@@ -4202,41 +4234,34 @@ class App(ctk.CTk):
 
 
     def _setup_log_tags(self):
-        """为运行日志配置颜色标签。"""
+        """运行日志颜色：正常=绿色，警告/错误=玫瑰红。"""
         try:
             tb = getattr(self.log_box, "_textbox", None) or self.log_box
-            tb.tag_configure("log_error", foreground="#DC2626")
-            tb.tag_configure("log_warn", foreground="#D97706")
+            rose = "#E11D48"
+            tb.tag_configure("log_error", foreground=rose)
+            tb.tag_configure("log_warn", foreground=rose)
             tb.tag_configure("log_ok", foreground="#16A34A")
-            tb.tag_configure("log_update", foreground="#2563EB")
+            tb.tag_configure("log_info", foreground="#16A34A")
+            tb.tag_configure("log_update", foreground="#16A34A")
         except Exception:
             pass
-
     def _log_tag_for(self, line: str) -> str:
         low = (line or "").lower()
         for k in ("失败", "错误", "异常", "error", "exception", "traceback",
-                  "permission denied", "access is denied", "denied", "崩溃", "fatal", "critical"):
+                  "permission denied", "access is denied", "denied", "崩溃", "fatal", "critical",
+                  "503", "502", "unexpected eof", "无法连接", "启动失败"):
             if k in low:
                 return "log_error"
-        for k in ("警告", "warning", "warn]", "[warn", "deprecated"):
+        for k in ("警告", "warning", "warn]", "[warn", "deprecated", "探测失败", "未通过"):
             if k in low:
                 return "log_warn"
-        for k in ("已更新", "完成", "成功", "已启动", "success"):
-            if k in low:
-                return "log_ok"
-        for k in ("更新", "下载", "update", "download", "拉取", "检查并更新"):
-            if k in low:
-                return "log_update"
-        return ""
-
+        return "log_info"
     def _insert_log_line(self, line: str):
-        tag = self._log_tag_for(line)
+        tag = self._log_tag_for(line) or "log_info"
         try:
             tb = getattr(self.log_box, "_textbox", None)
-            if tb is not None and tag:
+            if tb is not None:
                 tb.insert("end", line + "\n", tag)
-            elif tb is not None:
-                tb.insert("end", line + "\n")
             else:
                 self.log_box.insert("end", line + "\n")
         except Exception:
@@ -4244,7 +4269,6 @@ class App(ctk.CTk):
                 self.log_box.insert("end", line + "\n")
             except Exception:
                 pass
-
     def _ui_log_allowed(self, line: str) -> bool:
         """界面日志：启停、测速进度、警告/错误。"""
         s = (line or "").strip()
@@ -4255,6 +4279,7 @@ class App(ctk.CTk):
         if any(x in s for x in (
             "开始并行测速", "测速完成", "进度 ", "已选择最低延迟",
             "开始测速", "测速所选", "测速全部",
+            "连通探测", "代理连通",
         )):
             return True
         # 排除其它噪声
@@ -4284,6 +4309,14 @@ class App(ctk.CTk):
             if k in s:
                 return True
         return False
+
+    def _log_level_name(self, line: str) -> str:
+        tag = self._log_tag_for(line)
+        if tag == "log_error":
+            return "错误"
+        if tag == "log_warn":
+            return "警告"
+        return "信息"
 
     def log(self, msg: str):
         """写界面日志（带颜色）+ logs/mobility.log。"""
@@ -8780,21 +8813,21 @@ class App(ctk.CTk):
             self._restarting = False
 
     def _post_start_probe(self):
-        """启动后经本地代理探测外网，并打印 VLESS 关键字段便于排障。"""
+        """启动后经本地代理探测外网；失败仅提示，不停止代理。"""
         try:
             node = self.get_selected_node() or {}
-            if (node.get("protocol") or "").lower() == "vless":
+            if (node.get("protocol") or "").lower() in ("vless", "vmess"):
                 self.log(
-                    "VLESS 参数：net=%s sec=%s sni=%s host=%s path=%s fp=%s flow=%s pbk=%s"
+                    "%s 参数：net=%s sec=%s tls=%s sni=%s host=%s path=%s fp=%s"
                     % (
+                        (node.get("protocol") or "").upper(),
                         node.get("network"),
                         node.get("security"),
+                        node.get("tls"),
                         node.get("sni"),
                         node.get("host"),
                         (node.get("path") or ""),
                         node.get("fp"),
-                        node.get("flow"),
-                        "有" if node.get("pbk") else "无",
                     )
                 )
         except Exception:
@@ -8803,35 +8836,55 @@ class App(ctk.CTk):
             _, http_port = self.get_ports()
         except Exception:
             http_port = 10809
+
         def _work():
             try:
                 import time as _time
-                _time.sleep(1.5)  # 等端口就绪，避免误报 10061
+                _time.sleep(2.2)
                 import urllib.request
                 proxy = "http://127.0.0.1:%s" % int(http_port)
                 opener = urllib.request.build_opener(
                     urllib.request.ProxyHandler({"http": proxy, "https": proxy})
                 )
                 opener.addheaders = [("User-Agent", "Mozilla/5.0 MobilityProbe")]
-                with opener.open("http://www.gstatic.com/generate_204", timeout=8) as resp:
-                    code = getattr(resp, "status", None) or resp.getcode()
-                self.after(0, lambda: self.log("代理连通探测：OK (%s)" % code))
+                urls = (
+                    "http://www.gstatic.com/generate_204",
+                    "http://cp.cloudflare.com/",
+                    "http://captive.apple.com/",
+                )
+                last_err = None
+                ok = False
+                code = None
+                for u in urls:
+                    try:
+                        with opener.open(u, timeout=7) as resp:
+                            code = getattr(resp, "status", None) or resp.getcode()
+                        ok = True
+                        break
+                    except Exception as e:
+                        last_err = e
+                        continue
+                if ok:
+                    self.after(0, lambda c=code: self.log("代理连通探测：OK (%s)" % c))
+                else:
+                    err = str(last_err)[:140] if last_err else "unknown"
+                    self.after(0, lambda e=err: self.log(
+                        "警告：连通探测未通过：%s（代理仍保持运行，可浏览器实测）" % e
+                    ))
+                    try:
+                        ep = Path(getattr(self, "logs_dir", self.core_dir)) / "xray-error.log"
+                        if not ep.exists():
+                            ep = self.core_dir / "xray-error.log"
+                        if ep.exists():
+                            lines = ep.read_text(encoding="utf-8", errors="ignore").strip().splitlines()[-4:]
+                            for ln in lines:
+                                self.after(0, lambda l=ln: self.log("  " + l[:220]))
+                    except Exception:
+                        pass
             except Exception as e:
-                err = str(e)[:160]
-                self.after(0, lambda: self.log("代理连通探测失败：%s（节点或 TLS/Reality 参数可能不匹配）" % err))
-                # 附带 xray-error 末行
-                try:
-                    ep = Path(getattr(self, "logs_dir", self.core_dir)) / "xray-error.log"
-                    if not ep.exists():
-                        ep = self.core_dir / "xray-error.log"
-                    if ep.exists():
-                        lines = ep.read_text(encoding="utf-8", errors="ignore").strip().splitlines()[-6:]
-                        for ln in lines:
-                            self.after(0, lambda l=ln: self.log("  " + l[:220]))
-                except Exception:
-                    pass
-        Thread(target=_work, daemon=True).start()
+                self.after(0, lambda: self.log("警告：连通探测异常：%s（代理仍保持运行）" % str(e)[:120]))
 
+        Thread(target=_work, daemon=True).start()
     def start_proxy_thread(self):
         if self.is_running:
             self.log("代理已在运行中，请先停止；或回车确认新节点以自动切换")
