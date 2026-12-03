@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.15"
+APP_VERSION = "0.27.16"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1539,6 +1539,11 @@ class App(ctk.CTk):
             pass
         self.create_widgets()
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
+
+        try:
+            self.bind("<Map>", self._on_window_map, add="+")
+        except Exception:
+            pass
         try:
             self.update_idletasks()
         except Exception:
@@ -4472,16 +4477,27 @@ class App(ctk.CTk):
             def _ui():
                 try:
                     self._insert_log_line(line)
-                    if getattr(self, "_log_autoscroll", True):
-                        now = time.time()
-                        last = getattr(self, "_log_scroll_ts", 0) or 0
-                        if now - last >= 0.25:
-                            self._log_scroll_ts = now
+                    auto = True
+                    try:
+                        if hasattr(self, "log_autoscroll_var"):
+                            auto = bool(self.log_autoscroll_var.get())
+                        else:
+                            auto = bool(getattr(self, "_log_autoscroll", True))
+                    except Exception:
+                        auto = True
+                    self._log_autoscroll = auto
+                    if auto:
+                        try:
                             self.log_box.see("end")
+                            self.log_box.update_idletasks()
+                        except Exception:
+                            pass
                     try:
                         end_idx = self.log_box.index("end-1c")
                         if float(str(end_idx).split(".")[0]) > 800:
                             self.log_box.delete("1.0", "200.0")
+                            if auto:
+                                self.log_box.see("end")
                     except Exception:
                         pass
                 except Exception:
@@ -5499,42 +5515,57 @@ class App(ctk.CTk):
         except Exception:
             pass
 
+    def _on_window_map(self, event=None):
+        """从最小化恢复时避免强制重绘节点列表。"""
+        try:
+            if getattr(self, "_suspend_ui_refresh", False):
+                return
+            # 仅恢复一次选中高亮，不 rebuild
+            if self.current_node:
+                self.after(50, lambda: self._focus_node_ui(self.current_node))
+        except Exception:
+            pass
+
     def tray_show_window(self, icon=None, item=None):
+
         def _do():
+            # 轻量恢复，避免最小化再打开时整表刷新导致卡顿闪烁
             try:
-                self.deiconify()
+                self._suspend_ui_refresh = True
             except Exception:
                 pass
             try:
+                if self.state() == "withdrawn":
+                    self.deiconify()
                 self.state("normal")
             except Exception:
-                pass
+                try:
+                    self.deiconify()
+                except Exception:
+                    pass
             try:
                 self.lift()
                 self.focus_force()
             except Exception:
                 pass
             try:
-                self.attributes("-topmost", True)
-                self.after(150, lambda: self.attributes("-topmost", False))
+                # 延迟解除挂起，期间禁止 refresh_node_list
+                def _resume():
+                    try:
+                        self._suspend_ui_refresh = False
+                    except Exception:
+                        pass
+                self.after(300, _resume)
             except Exception:
-                pass
-            try:
-                self.attributes("-alpha", 0.95)
-            except Exception:
-                pass
-            def _repaint():
-                # 仅轻量重绘，禁止恢复时全量 refresh_node_list（会卡顿/黑屏）
                 try:
-                    self.attributes("-alpha", 1.0)
+                    self._suspend_ui_refresh = False
                 except Exception:
                     pass
-                try:
-                    self.update_idletasks()
-                except Exception:
-                    pass
-            self.after(40, _repaint)
-        self.after(0, _do)
+        try:
+            self.after(0, _do)
+        except Exception:
+            _do()
+
 
     def _ensure_speed_bar(self):
         """任务栏旁常驻小网速条（不依赖鼠标悬停托盘）。"""
@@ -6089,7 +6120,7 @@ class App(ctk.CTk):
 
 
     def _scroll_to_node(self, node: dict):
-        """列表滚动到指定节点按钮附近。"""
+        """列表滚动到指定节点并尽量可见。"""
         if not isinstance(node, dict):
             return
         try:
@@ -6111,20 +6142,49 @@ class App(ctk.CTk):
         if not target:
             return
         try:
+            self.update_idletasks()
             canvas = getattr(self.node_list, "_parent_canvas", None)
             if canvas is None:
+                try:
+                    target.focus_set()
+                except Exception:
+                    pass
                 return
-            canvas.update_idletasks()
-            # 相对 scrollable frame 的 y
-            y = target.winfo_y()
-            h = max(1, int(self.node_list.winfo_height() or 1))
-            frac = max(0.0, min(1.0, (y - 20) / float(h)))
-            canvas.yview_moveto(frac)
-        except Exception:
+            # 使用 bbox 相对 canvas 定位
+            try:
+                canvas.update_idletasks()
+                y = target.winfo_y()
+                ch = max(1, int(canvas.winfo_height() or 1))
+                total = max(ch, int(self.node_list.winfo_reqheight() or ch))
+                frac = max(0.0, min(1.0, float(y) / float(total)))
+                canvas.yview_moveto(frac)
+            except Exception:
+                try:
+                    canvas.yview_moveto(0.0)
+                except Exception:
+                    pass
             try:
                 target.focus_set()
             except Exception:
                 pass
+        except Exception:
+            pass
+
+    def _focus_node_ui(self, node: dict):
+        """高亮 + 滚动到节点（主线程）。"""
+        try:
+            self.current_node = node
+        except Exception:
+            pass
+        try:
+            self._paint_node_selection_only()
+        except Exception:
+            pass
+        try:
+            self._scroll_to_node(node)
+        except Exception:
+            pass
+
 
     def _focus_group_only(self, keep_name: str):
         """只展开 keep_name，其余分组全部收起。"""
@@ -6169,6 +6229,8 @@ class App(ctk.CTk):
 
     def refresh_node_list(self, keep_selection: bool = True, resort: bool = False):
         """刷新节点列表：按订阅分组 + 拖拽排序。"""
+        if getattr(self, "_suspend_ui_refresh", False):
+            return
         # 自动切换过程中禁止整表刷新，防止界面假死
         if getattr(self, "_switching_node", False) or getattr(self, "_failover_running", False):
             try:
@@ -9235,9 +9297,9 @@ class App(ctk.CTk):
                     self.start_proxy()
                 finally:
                     self._skip_post_probe = prev_skip
-                # 轻量更新选中高亮，禁止整表 rebuild
+                # 轻量高亮 + 定位到新节点
                 try:
-                    self.after(0, self._paint_node_selection_only)
+                    self.after(0, lambda n=node: self._focus_node_ui(n))
                 except Exception:
                     pass
                 return bool(getattr(self, "is_running", False))
@@ -9270,7 +9332,8 @@ class App(ctk.CTk):
             cur_k = node_key(cur) if cur else None
         except Exception:
             cur_k = None
-        for item in getattr(self, "_node_btn_meta", None) or getattr(self, "_node_buttons", None) or []:
+        metas = getattr(self, "_node_row_meta", None) or getattr(self, "_node_btn_meta", None) or []
+        for item in metas:
             try:
                 if isinstance(item, dict):
                     btn = item.get("btn")
@@ -9287,7 +9350,7 @@ class App(ctk.CTk):
                         selected = n is cur
                 btn.configure(
                     fg_color=("#2563EB", "#1D4ED8") if selected else ("gray85", "gray25"),
-                    text_color=("white", "white") if selected else (("gray10", "gray90")),
+                    text_color=("white", "white") if selected else ("gray10", "gray90"),
                 )
             except Exception:
                 continue
@@ -9372,7 +9435,10 @@ class App(ctk.CTk):
                 try:
                     ok = self.switch_to_node(nxt, reason="自动切换", keep_proxy=True, quiet=True)
                     if ok and not getattr(self, "_halt_actions", False):
-                        # 切换后再探测一次（延迟），失败才继续链式切换
+                        try:
+                            self.after(0, lambda n=nxt: self._focus_node_ui(n))
+                        except Exception:
+                            pass
                         try:
                             self._skip_post_probe = False
                             self._probe_after_id = self.after(1800, self._post_start_probe)
