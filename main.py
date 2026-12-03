@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.7"
+APP_VERSION = "0.27.8"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2012,8 +2012,22 @@ class App(ctk.CTk):
                 except Exception:
                     pass
 
-            menu.add_command(label=("取消收藏" if is_fav else "收藏："), command=_toggle)
+            menu.add_command(label=("取消收藏" if is_fav else "收藏"), command=_toggle)
             menu.add_command(label="查看节点信息", command=lambda: self.show_node_info_dialog(node))
+            # 合并到其它分组
+            try:
+                cur_g = (node.get("_group") or node.get("group") or "").strip()
+                targets = self.list_merge_target_groups(exclude=cur_g)
+                if targets:
+                    sub = tk.Menu(menu, tearoff=0)
+                    for tg in targets[:30]:
+                        sub.add_command(
+                            label=tg,
+                            command=lambda g=tg, nd=node: self.merge_nodes_to_group([nd], g),
+                        )
+                    menu.add_cascade(label="合并节点到…", menu=sub)
+            except Exception:
+                pass
             try:
                 menu.tk_popup(event.x_root, event.y_root)
             finally:
@@ -2026,6 +2040,40 @@ class App(ctk.CTk):
                 self.show_node_info_dialog(node)
             except Exception:
                 pass
+
+
+    def _group_context_menu(self, event, group_name: str):
+        """分组标题右键：整组合并到其它组。"""
+        g = (group_name or "").strip()
+        if not g or g.startswith("收藏"):
+            return
+        try:
+            import tkinter as tk
+            menu = tk.Menu(self, tearoff=0)
+            nodes = [
+                n for n in (self.nodes or [])
+                if isinstance(n, dict) and (n.get("_group") or n.get("group") or "").strip() == g
+            ]
+            targets = self.list_merge_target_groups(exclude=g)
+            if not targets:
+                menu.add_command(label="（无其它分组可合并）", state="disabled")
+            else:
+                sub = tk.Menu(menu, tearoff=0)
+                for tg in targets[:30]:
+                    sub.add_command(
+                        label=tg,
+                        command=lambda dst=tg, ns=list(nodes): self.merge_nodes_to_group(ns, dst),
+                    )
+                menu.add_cascade(label="合并本组到…", menu=sub)
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                try:
+                    menu.grab_release()
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def show_node_info_dialog(self, node):
         """右键查看节点详情。"""
@@ -4766,6 +4814,86 @@ class App(ctk.CTk):
         # 继续下一轮
         self.schedule_subscription_refresh()
 
+
+    def next_clipboard_group_name(self) -> str:
+        """每次剪贴板导入使用新组：单节点（No.1）…"""
+        max_n = 0
+        for n in list(getattr(self, "nodes", None) or []):
+            if not isinstance(n, dict):
+                continue
+            g = str(n.get("_group") or n.get("group") or "")
+            m = re.search(r"单节点[：:(（\[]?\s*No\.?\s*(\d+)", g, re.I)
+            if m:
+                try:
+                    max_n = max(max_n, int(m.group(1)))
+                except Exception:
+                    pass
+        return "单节点（No.%d）" % (max_n + 1)
+
+    def list_merge_target_groups(self, exclude: str = "") -> list:
+        names = []
+        seen = set()
+        for n in list(getattr(self, "nodes", None) or []):
+            if not isinstance(n, dict):
+                continue
+            g = str(n.get("_group") or n.get("group") or "").strip()
+            if not g or g.startswith("收藏"):
+                continue
+            if exclude and g == exclude:
+                continue
+            if g not in seen:
+                seen.add(g)
+                names.append(g)
+        try:
+            names.sort(key=lambda x: group_order_key(x))
+        except Exception:
+            names.sort()
+        return names
+
+    def merge_nodes_to_group(self, nodes: list, target_group: str):
+        target = (target_group or "").strip()
+        if not target or not nodes:
+            return 0
+        try:
+            if target.startswith("本地"):
+                target = normalize_group_name(target, local=True)
+            else:
+                target = normalize_group_name(target, local=False)
+        except Exception:
+            pass
+        keys = set()
+        for n in nodes:
+            if isinstance(n, dict):
+                try:
+                    keys.add(node_key(n))
+                except Exception:
+                    keys.add(id(n))
+        moved = 0
+        for n in list(getattr(self, "nodes", None) or []):
+            if not isinstance(n, dict):
+                continue
+            try:
+                k = node_key(n)
+            except Exception:
+                k = id(n)
+            if k in keys:
+                n["_group"] = target
+                n["group"] = target
+                moved += 1
+        try:
+            self.save_settings()
+        except Exception:
+            try:
+                self.save_settings()
+            except Exception:
+                pass
+        try:
+            self.refresh_node_list(keep_selection=True, resort=True)
+        except Exception:
+            pass
+        self.log("已合并 %d 个节点到「%s」" % (moved, target))
+        return moved
+
     def import_clipboard_thread(self):
         Thread(target=self.import_clipboard, daemon=True).start()
 
@@ -4813,9 +4941,9 @@ class App(ctk.CTk):
             self.log("剪贴板中未识别到有效节点或订阅链接")
             return
         try:
-            group_name = normalize_group_name("单节点：剪贴板(二维码)导入", local=False)
+            group_name = self.next_clipboard_group_name()
         except Exception:
-            group_name = "单节点：剪贴板(二维码)导入"
+            group_name = "单节点（No.1）"
         for n in nodes:
             if isinstance(n, dict):
                 n["_group"] = group_name
@@ -5048,9 +5176,9 @@ class App(ctk.CTk):
                         pass
         if added_nodes:
             try:
-                gname = normalize_group_name("单节点：剪贴板(二维码)导入", local=False)
+                gname = self.next_clipboard_group_name()
             except Exception:
-                gname = "单节点：剪贴板(二维码)导入"
+                gname = "单节点（No.1）"
             for n in added_nodes:
                 if isinstance(n, dict):
                     n["_group"] = gname
@@ -6189,6 +6317,10 @@ class App(ctk.CTk):
                         font=("Microsoft YaHei UI", 12, "bold"),
                         command=lambda name=g: self._on_group_header_click(name),
                     )
+                    try:
+                        hdr.bind("<Button-3>", lambda e, name=g: self._group_context_menu(e, name))
+                    except Exception:
+                        pass
                     hdr.pack(side="left", fill="x", expand=True)
                     if not hasattr(self, "_group_header_meta") or self._group_header_meta is None:
                         self._group_header_meta = []
@@ -6711,7 +6843,7 @@ class App(ctk.CTk):
                     node = parse_link(text)
                     if node:
                         # 单节点追加，不清空已有
-                        node["_group"] = node.get("_group") or "单节点：剪贴板(二维码)导入"
+                        node["_group"] = node.get("_group") or self.next_clipboard_group_name()
                         node["group"] = node["_group"]
                         prev = list(prev_nodes or [])
                         prev.append(node)
@@ -6722,7 +6854,7 @@ class App(ctk.CTk):
                     parsed = parse_subscription_content(text) or parse_nodes_any(text) or []
                     for n in parsed:
                         if isinstance(n, dict) and not n.get("_group"):
-                            n["_group"] = "单节点：剪贴板(二维码)导入"
+                            n["_group"] = self.next_clipboard_group_name()
                             n["group"] = n["_group"]
                     seen = set()
                     merged = list(prev_nodes or [])
