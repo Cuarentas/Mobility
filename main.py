@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.5"
+APP_VERSION = "0.27.6"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1167,25 +1167,42 @@ def build_outbound(node: dict) -> dict:
         stream = {"network": network}
         tls_flag = str(node.get("tls") or "").lower().strip()
         sni = (node.get("sni") or node.get("host") or node.get("address") or "")
+        host_hdr = (node.get("host") or node.get("sni") or "").strip()
         fp = str(node.get("fp") or "chrome").strip() or "chrome"
+        if fp in ("none", "0", ""):
+            fp = "chrome"
         try:
-            _port_guess = int(node.get("port") or 443)
+            port_i = int(node.get("port") or 443)
         except Exception:
-            _port_guess = 443
-        # 仅显式 tls，或 ws/grpc 且 443 且未标明 none —— 禁止因 host/sni 误开 TLS
+            port_i = 443
+        # 以节点 tls 字段为准（本例 tls=tls 必须开）
         need_tls = tls_flag in ("tls", "xtls", "true", "1")
         if (not need_tls) and tls_flag not in ("none", "0", "false"):
-            if network in ("ws", "grpc") and _port_guess == 443:
+            if network in ("ws", "grpc") and port_i == 443:
                 need_tls = True
         if need_tls:
             stream["security"] = "tls"
-            stream["tlsSettings"] = {
+            tls_set = {
                 "serverName": sni,
-                "fingerprint": fp if fp not in ("none", "0") else "chrome",
-                "allowInsecure": False,
+                "fingerprint": fp,
             }
+            # Xray 26 已移除 allowInsecure，不要写入
+            alpn = node.get("alpn")
+            if isinstance(alpn, str) and alpn.strip():
+                tls_set["alpn"] = [x.strip() for x in alpn.split(",") if x.strip()]
+            elif isinstance(alpn, list) and alpn:
+                tls_set["alpn"] = list(alpn)
+            elif network == "ws":
+                tls_set["alpn"] = ["http/1.1"]
+            stream["tlsSettings"] = tls_set
         if network == "ws":
             stream["wsSettings"] = build_ws_settings(node, sni)
+            # 确保 Host 头存在（CDN 节点必需）
+            try:
+                if host_hdr and isinstance(stream.get("wsSettings"), dict):
+                    stream["wsSettings"]["host"] = host_hdr
+            except Exception:
+                pass
         elif network == "grpc":
             stream["grpcSettings"] = {
                 "serviceName": (node.get("path") or node.get("serviceName") or "").lstrip("/")
@@ -1198,14 +1215,10 @@ def build_outbound(node: dict) -> dict:
                         "type": "http",
                         "request": {
                             "path": [node.get("path") or "/"],
-                            "headers": {"Host": [node.get("host") or sni or ""]},
+                            "headers": {"Host": [host_hdr or sni or ""]},
                         },
                     }
                 }
-        try:
-            port_i = int(node.get("port") or 443)
-        except Exception:
-            port_i = 443
         return {
             "tag": "proxy",
             "protocol": "vmess",
@@ -1279,9 +1292,9 @@ def build_outbound(node: dict) -> dict:
                 "show": False,
                 "serverName": sni,
                 "fingerprint": fp,
-                "publicKey": node.get("pbk") or "",
-                "shortId": node.get("sid") or "",
-                "spiderX": node.get("spx") or "",
+                "publicKey": (node.get("pbk") or "").strip(),
+                "shortId": (node.get("sid") or "").strip(),
+                "spiderX": (node.get("spx") or "") or "",
             }
 
         if network == "ws":
@@ -2030,7 +2043,8 @@ class App(ctk.CTk):
         keys = [
             ("名称", "name"), ("协议", "protocol"), ("地址", "address"), ("端口", "port"),
             ("UUID/密码", "uuid"), ("密码", "password"), ("加密", "encryption"),
-            ("传输", "network"), ("安全", "security"), ("SNI", "sni"), ("Host", "host"),
+            ("传输", "network"), ("安全", "security"), ("TLS", "tls"),
+            ("SNI", "sni"), ("Host", "host"),
             ("路径", "path"), ("指纹", "fp"), ("flow", "flow"), ("pbk", "pbk"), ("sid", "sid"),
             ("分组", "_group"), ("延迟", "latency"), ("原始链接", "raw"),
         ]
@@ -7153,6 +7167,19 @@ class App(ctk.CTk):
         outbound = build_outbound(node)
         if not outbound:
             raise ValueError("无法生成出站配置")
+        try:
+            ss = outbound.get("streamSettings") or {}
+            self.log(
+                "出站摘要：proto=%s net=%s sec=%s sni=%s"
+                % (
+                    outbound.get("protocol"),
+                    ss.get("network"),
+                    ss.get("security") or "none",
+                    ((ss.get("tlsSettings") or ss.get("realitySettings") or {}).get("serverName") or ""),
+                )
+            )
+        except Exception:
+            pass
 
         mode = self.proxy_mode or PROXY_MODE_DEFAULT
         # 直连模式时默认出站改为 direct，更干净
