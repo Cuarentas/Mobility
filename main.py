@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.18"
+APP_VERSION = "0.27.19"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -7264,28 +7264,36 @@ class App(ctk.CTk):
             self.log(f"  优: {n['name']} → {n['latency']}ms")
 
         def _finish_ui():
+            # 测速结束：轻量更新延迟显示，避免整表重建导致顶栏 8 图标闪烁卡顿
+            self.is_testing = False
             try:
-                self.refresh_node_list(keep_selection=True, resort=True)
+                if hasattr(self, "_update_node_latency_labels"):
+                    self._update_node_latency_labels()
+                else:
+                    self.refresh_node_list(keep_selection=True, resort=False)
             except Exception:
                 try:
-                    self._update_node_latency_labels()
+                    self.refresh_node_list(keep_selection=True, resort=False)
                 except Exception:
                     pass
             try:
                 self.select_best()
             except Exception:
                 pass
+            # 存盘放到后台，避免卡住 UI
+            def _save():
+                try:
+                    self.save_settings()
+                except Exception:
+                    pass
             try:
-                self.save_settings()
+                Thread(target=_save, daemon=True).start()
             except Exception:
-                pass
-            self.is_testing = False
-            for _bn in ("test_btn", "load_btn", "test_filter_btn", "test_all_btn", "test_group_btn"):
-                if hasattr(self, _bn):
-                    try:
-                        getattr(self, _bn).configure(state="normal")
-                    except Exception:
-                        pass
+                try:
+                    self.save_settings()
+                except Exception:
+                    pass
+            # 不再 configure 顶栏按钮 state，杜绝图标闪烁
         try:
             self.after(0, _finish_ui)
         except Exception:
