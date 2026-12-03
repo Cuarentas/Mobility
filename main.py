@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.12"
+APP_VERSION = "0.27.13"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1609,40 +1609,43 @@ class App(ctk.CTk):
             self._init_action_icons(20)
         except Exception:
             pass
+        self.icon_grid = ctk.CTkFrame(row1, fg_color="transparent")
+        self.icon_grid.pack(side="right", padx=(6, 0))
         _ib, _gap = 34, 4
-        self.import_menu_btn = ctk.CTkButton(
-            row1, text="" if getattr(self, "_ico_import", None) else "导",
-            image=getattr(self, "_ico_import", None),
-            width=_ib, height=_ib, fg_color="#0EA5E9", hover_color="#0284C7",
-            corner_radius=8, command=self.open_import_menu,
-        )
-        self.import_menu_btn.pack(side="right", padx=(_gap, 0))
-        self.node_menu_btn = ctk.CTkButton(
-            row1, text="" if getattr(self, "_ico_node_tools", None) else "工",
-            image=getattr(self, "_ico_node_tools", None),
-            width=_ib, height=_ib, fg_color="#7C3AED", hover_color="#6D28D9",
-            corner_radius=8, command=self.open_node_menu,
-        )
-        self.node_menu_btn.pack(side="right", padx=_gap)
-        self.sub_menu_btn = ctk.CTkButton(
-            row1, text="" if getattr(self, "_ico_sub_mgr", None) else "订",
-            image=getattr(self, "_ico_sub_mgr", None),
-            width=_ib, height=_ib, fg_color="#0D9488", hover_color="#0F766E",
-            corner_radius=8, command=self.open_sub_menu,
-        )
-        self.sub_menu_btn.pack(side="right", padx=_gap)
+        soft, soft_h = "#5B8FB9", "#4A7FA8"
         self.load_btn = ctk.CTkButton(
-            row1, text="" if getattr(self, "_ico_load", None) else "载",
+            self.icon_grid, text="" if getattr(self, "_ico_load", None) else "载",
             image=getattr(self, "_ico_load", None),
-            width=_ib, height=_ib, fg_color="#2563EB", hover_color="#1D4ED8",
+            width=_ib, height=_ib, fg_color=soft, hover_color=soft_h,
             corner_radius=8, command=self.load_nodes_thread,
         )
-        self.load_btn.pack(side="right", padx=_gap)
+        self.load_btn.grid(row=0, column=0, padx=_gap, pady=(0, _gap))
+        self.sub_menu_btn = ctk.CTkButton(
+            self.icon_grid, text="" if getattr(self, "_ico_sub_mgr", None) else "订",
+            image=getattr(self, "_ico_sub_mgr", None),
+            width=_ib, height=_ib, fg_color=soft, hover_color=soft_h,
+            corner_radius=8, command=self.open_sub_menu,
+        )
+        self.sub_menu_btn.grid(row=0, column=1, padx=_gap, pady=(0, _gap))
+        self.node_menu_btn = ctk.CTkButton(
+            self.icon_grid, text="" if getattr(self, "_ico_node_tools", None) else "工",
+            image=getattr(self, "_ico_node_tools", None),
+            width=_ib, height=_ib, fg_color=soft, hover_color=soft_h,
+            corner_radius=8, command=self.open_node_menu,
+        )
+        self.node_menu_btn.grid(row=0, column=2, padx=_gap, pady=(0, _gap))
+        self.import_menu_btn = ctk.CTkButton(
+            self.icon_grid, text="" if getattr(self, "_ico_import", None) else "导",
+            image=getattr(self, "_ico_import", None),
+            width=_ib, height=_ib, fg_color=soft, hover_color=soft_h,
+            corner_radius=8, command=self.open_import_menu,
+        )
+        self.import_menu_btn.grid(row=0, column=3, padx=_gap, pady=(0, _gap))
         try:
-            self._bind_hover_tip(self.load_btn, "加载订阅", delay_ms=2000)
-            self._bind_hover_tip(self.sub_menu_btn, "订阅管理", delay_ms=2000)
-            self._bind_hover_tip(self.node_menu_btn, "节点工具", delay_ms=2000)
-            self._bind_hover_tip(self.import_menu_btn, "导入", delay_ms=2000)
+            self._bind_hover_tip(self.load_btn, "加载订阅", delay_ms=1000)
+            self._bind_hover_tip(self.sub_menu_btn, "订阅管理", delay_ms=1000)
+            self._bind_hover_tip(self.node_menu_btn, "节点工具", delay_ms=1000)
+            self._bind_hover_tip(self.import_menu_btn, "导入", delay_ms=1000)
         except Exception:
             pass
         self.url_box = ctk.CTkFrame(row1, height=32, corner_radius=6,
@@ -1687,44 +1690,51 @@ class App(ctk.CTk):
             self._init_action_icons(20)
         except Exception:
             pass
+        soft, soft_h = "#5B8FB9", "#4A7FA8"
+        parent_icons = getattr(self, "icon_grid", None) or right2
         _img_all = getattr(self, "_ico_test_all", None)
         _img_grp = getattr(self, "_ico_test_group", None)
         _img_start = getattr(self, "_ico_start", None)
         _img_stop = getattr(self, "_ico_stop", None)
-        # 测速所选在前，测速全部在后
         self.test_group_btn = ctk.CTkButton(
-            right2, text="" if _img_grp else "⚡",
+            parent_icons, text="" if _img_grp else "Z",
             image=_img_grp, width=_ib_w, height=_ib_h,
-            fg_color="#0D9488", hover_color="#0F766E",
+            fg_color=soft, hover_color=soft_h,
             corner_radius=8, command=self.test_current_group_thread,
         )
-        self.test_group_btn.pack(side="left", padx=_gap)
         self.test_all_btn = ctk.CTkButton(
-            right2, text="" if _img_all else "↻",
+            parent_icons, text="" if _img_all else "R",
             image=_img_all, width=_ib_w, height=_ib_h,
-            fg_color="#2563EB", hover_color="#1D4ED8",
+            fg_color=soft, hover_color=soft_h,
             corner_radius=8, command=self.test_all_thread,
         )
-        self.test_all_btn.pack(side="left", padx=_gap)
         self.start_btn = ctk.CTkButton(
-            right2, text="" if _img_start else "▷",
+            parent_icons, text="" if _img_start else ">",
             image=_img_start, width=_ib_w, height=_ib_h,
-            fg_color="#2563EB", hover_color="#1D4ED8",
+            fg_color=soft, hover_color=soft_h,
             corner_radius=8, command=self.start_proxy_thread,
         )
-        self.start_btn.pack(side="left", padx=(_gap * 2, _gap))
         self.stop_btn = ctk.CTkButton(
-            right2, text="" if _img_stop else "■",
+            parent_icons, text="" if _img_stop else "S",
             image=_img_stop, width=_ib_w, height=_ib_h,
             fg_color="#DC2626", hover_color="#B91C1C",
             corner_radius=8, command=self.stop_proxy,
         )
-        self.stop_btn.pack(side="left", padx=_gap)
+        if parent_icons is getattr(self, "icon_grid", None):
+            self.test_group_btn.grid(row=1, column=0, padx=_gap, pady=0)
+            self.test_all_btn.grid(row=1, column=1, padx=_gap, pady=0)
+            self.start_btn.grid(row=1, column=2, padx=_gap, pady=0)
+            self.stop_btn.grid(row=1, column=3, padx=_gap, pady=0)
+        else:
+            self.test_group_btn.pack(side="left", padx=_gap)
+            self.test_all_btn.pack(side="left", padx=_gap)
+            self.start_btn.pack(side="left", padx=_gap)
+            self.stop_btn.pack(side="left", padx=_gap)
         try:
-            self._bind_hover_tip(self.test_group_btn, "测速所选分组", delay_ms=2000)
-            self._bind_hover_tip(self.test_all_btn, "测速全部", delay_ms=2000)
-            self._bind_hover_tip(self.start_btn, "启动代理", delay_ms=2000)
-            self._bind_hover_tip(self.stop_btn, "停止代理", delay_ms=2000)
+            self._bind_hover_tip(self.test_group_btn, "测速所选分组", delay_ms=1000)
+            self._bind_hover_tip(self.test_all_btn, "测速全部", delay_ms=1000)
+            self._bind_hover_tip(self.start_btn, "启动代理", delay_ms=1000)
+            self._bind_hover_tip(self.stop_btn, "停止代理", delay_ms=1000)
         except Exception:
             pass
 
@@ -7223,23 +7233,42 @@ class App(ctk.CTk):
         if not self.nodes:
             self.log("没有节点可选")
             return
-        # 优先：刚测过的分组；否则当前选中节点所在分组
-        prefer_g = (getattr(self, "_last_tested_group", None) or "").strip()
+        prefer_g = (
+            (getattr(self, "_last_tested_group", None) or "").strip()
+            or (getattr(self, "_active_test_group", None) or "").strip()
+        )
         if not prefer_g:
             cur = getattr(self, "current_node", None) or getattr(self, "_pending_node", None) or {}
             prefer_g = (cur.get("_group") or cur.get("group") or "").strip()
+
+        def _gnorm(g):
+            g = (g or "").strip()
+            if not g:
+                return ""
+            try:
+                return normalize_group_name(g, local=g.startswith("本地")) or g
+            except Exception:
+                return g
+
+        prefer_n = _gnorm(prefer_g) if prefer_g else ""
         pool = []
         for n in self.nodes:
+            if not isinstance(n, dict):
+                continue
             lat = n.get("latency")
             if lat is None or (isinstance(lat, (int, float)) and lat < 0):
                 continue
-            if prefer_g:
+            if prefer_g or prefer_n:
                 g = (n.get("_group") or n.get("group") or "").strip()
-                if g != prefer_g:
+                gn = _gnorm(g)
+                if g != prefer_g and gn != prefer_g and g != prefer_n and gn != prefer_n:
                     continue
             pool.append(n)
         if not pool:
-            pool = [n for n in self.nodes if isinstance(n.get("latency"), int) and n.get("latency") >= 0]
+            if prefer_g:
+                self.log("本组没有测速成功的节点（不跨组选择）")
+                return
+            pool = [n for n in self.nodes if isinstance(n, dict) and isinstance(n.get("latency"), int) and n.get("latency") >= 0]
         best = None
         for n in pool:
             lat = n.get("latency")
@@ -9521,9 +9550,7 @@ class App(ctk.CTk):
 
 
     def _init_action_icons(self, size: int = 20):
-        """加载或生成加粗操作图标。"""
-        if getattr(self, "_action_icons_ready", False) and getattr(self, "_ico_test_all", None) is not None:
-            return
+        """生成柔和风格图标：整圆刻度在圆内。"""
         try:
             from PIL import Image, ImageDraw
             import math as _math
@@ -9536,52 +9563,53 @@ class App(ctk.CTk):
             d = ImageDraw.Draw(img)
             cx = cy = s // 2
             if kind == "test_all":
-                d.ellipse([8, 8, 56, 56], outline=(255, 255, 255, 255), width=5)
+                d.ellipse([10, 10, 54, 54], outline=(255, 255, 255, 255), width=4)
                 for ang_deg in range(0, 360, 30):
                     a = _math.radians(ang_deg - 90)
                     d.line(
                         [
-                            (cx + 20 * _math.cos(a), cy + 20 * _math.sin(a)),
-                            (cx + 26 * _math.cos(a), cy + 26 * _math.sin(a)),
+                            (cx + 14 * _math.cos(a), cy + 14 * _math.sin(a)),
+                            (cx + 19 * _math.cos(a), cy + 19 * _math.sin(a)),
                         ],
                         fill=(255, 255, 255, 255),
-                        width=3,
+                        width=2,
                     )
-                a = _math.radians(-50)
+                a = _math.radians(-40)
                 d.line(
-                    [(cx, cy), (cx + 16 * _math.cos(a), cy + 16 * _math.sin(a))],
+                    [(cx, cy), (cx + 12 * _math.cos(a), cy + 12 * _math.sin(a))],
                     fill=(255, 255, 255, 255),
-                    width=4,
+                    width=3,
                 )
-                d.ellipse([cx - 4, cy - 4, cx + 4, cy + 4], fill=(255, 255, 255, 255))
+                d.ellipse([cx - 3, cy - 3, cx + 3, cy + 3], fill=(255, 255, 255, 255))
             elif kind == "test_group":
                 d.polygon(
-                    [(38, 6), (16, 34), (30, 34), (22, 58), (50, 26), (34, 26)],
+                    [(38, 8), (18, 34), (30, 34), (24, 56), (48, 28), (34, 28)],
                     fill=(255, 255, 255, 255),
                 )
             elif kind in ("start", "running"):
-                d.polygon([(20, 12), (20, 52), (50, 32)], fill=(255, 255, 255, 255))
+                d.polygon([(22, 14), (22, 50), (50, 32)], fill=(255, 255, 255, 255))
             elif kind == "stop":
-                d.rounded_rectangle([18, 18, 46, 46], radius=3, fill=(255, 255, 255, 255))
+                d.rounded_rectangle([18, 18, 46, 46], radius=4, fill=(255, 255, 255, 255))
             elif kind == "load":
-                d.polygon(
-                    [(32, 10), (18, 28), (26, 28), (26, 40), (38, 40), (38, 28), (46, 28)],
-                    fill=(255, 255, 255, 255),
-                )
-                d.rectangle([16, 46, 48, 52], fill=(255, 255, 255, 255))
+                d.ellipse([12, 18, 36, 40], fill=(255, 255, 255, 255))
+                d.ellipse([28, 14, 52, 38], fill=(255, 255, 255, 255))
+                d.rectangle([18, 28, 46, 40], fill=(255, 255, 255, 255))
+                d.polygon([(32, 34), (24, 44), (28, 44), (28, 54), (36, 54), (36, 44), (40, 44)], fill=(255, 255, 255, 255))
             elif kind == "sub_mgr":
-                for y in (18, 30, 42):
-                    d.rounded_rectangle([14, y, 50, y + 8], radius=2, fill=(255, 255, 255, 255))
+                d.rounded_rectangle([18, 14, 50, 28], radius=3, outline=(255, 255, 255, 255), width=3)
+                d.rounded_rectangle([14, 24, 46, 38], radius=3, outline=(255, 255, 255, 255), width=3)
+                d.rounded_rectangle([10, 34, 42, 50], radius=3, fill=(255, 255, 255, 255))
             elif kind == "node_tools":
-                d.ellipse([12, 12, 38, 38], outline=(255, 255, 255, 255), width=5)
-                d.line([(35, 35), (50, 50)], fill=(255, 255, 255, 255), width=6)
-                d.rectangle([46, 46, 54, 54], fill=(255, 255, 255, 255))
+                for (x, y) in ((20, 20), (44, 20), (32, 44)):
+                    d.ellipse([x - 7, y - 7, x + 7, y + 7], fill=(255, 255, 255, 255))
+                d.line([(20, 20), (44, 20)], fill=(255, 255, 255, 255), width=3)
+                d.line([(20, 20), (32, 44)], fill=(255, 255, 255, 255), width=3)
+                d.line([(44, 20), (32, 44)], fill=(255, 255, 255, 255), width=3)
             elif kind == "import":
-                d.rounded_rectangle([14, 30, 50, 52], radius=4, outline=(255, 255, 255, 255), width=4)
-                d.polygon(
-                    [(32, 8), (20, 22), (28, 22), (28, 34), (36, 34), (36, 22), (44, 22)],
-                    fill=(255, 255, 255, 255),
-                )
+                d.polygon([(12, 22), (32, 8), (52, 22), (52, 28), (12, 28)], fill=(255, 255, 255, 255))
+                d.rounded_rectangle([14, 28, 50, 52], radius=4, outline=(255, 255, 255, 255), width=4)
+                d.line([(32, 30), (32, 44)], fill=(255, 255, 255, 255), width=3)
+                d.polygon([(32, 48), (24, 40), (40, 40)], fill=(255, 255, 255, 255))
             return img
 
         def _to_ctk(im):
@@ -9601,7 +9629,7 @@ class App(ctk.CTk):
         self._ico_import = _to_ctk(_gen("import"))
         self._action_icons_ready = True
 
-    def _bind_hover_tip(self, widget, text: str, delay_ms: int = 2000):
+    def _bind_hover_tip(self, widget, text: str, delay_ms: int = 1000):
         """鼠标悬停 delay_ms 后显示提示，移出即消失。"""
         if widget is None:
             return
