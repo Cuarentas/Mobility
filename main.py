@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.4"
+APP_VERSION = "0.27.5"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1168,9 +1168,15 @@ def build_outbound(node: dict) -> dict:
         tls_flag = str(node.get("tls") or "").lower().strip()
         sni = (node.get("sni") or node.get("host") or node.get("address") or "")
         fp = str(node.get("fp") or "chrome").strip() or "chrome"
-        need_tls = tls_flag in ("tls", "xtls", "true", "1") or bool(node.get("sni"))
-        if network == "ws" and tls_flag in ("", "none") and (node.get("host") or node.get("sni")):
-            need_tls = True
+        try:
+            _port_guess = int(node.get("port") or 443)
+        except Exception:
+            _port_guess = 443
+        # 仅显式 tls，或 ws/grpc 且 443 且未标明 none —— 禁止因 host/sni 误开 TLS
+        need_tls = tls_flag in ("tls", "xtls", "true", "1")
+        if (not need_tls) and tls_flag not in ("none", "0", "false"):
+            if network in ("ws", "grpc") and _port_guess == 443:
+                need_tls = True
         if need_tls:
             stream["security"] = "tls"
             stream["tlsSettings"] = {
@@ -4284,6 +4290,7 @@ class App(ctk.CTk):
             return True
         # 排除其它噪声
         if any(x in s for x in (
+            "transport/", "app/proxyman", "proxy/http:", "proxy/vmess", "[核心]",
             "优:", "解析到", "订阅",
             "映射=", "实际核心", "配置文件", "出站", "VLESS 参数",
             "代理模式已切换", "系统代理已设置", "系统代理状态",
@@ -8872,13 +8879,17 @@ class App(ctk.CTk):
                         "警告：连通探测未通过：%s（代理仍保持运行，可浏览器实测）" % e
                     ))
                     try:
+                        # 核心原始日志只追加到文件，不刷界面
                         ep = Path(getattr(self, "logs_dir", self.core_dir)) / "xray-error.log"
                         if not ep.exists():
                             ep = self.core_dir / "xray-error.log"
                         if ep.exists():
                             lines = ep.read_text(encoding="utf-8", errors="ignore").strip().splitlines()[-4:]
-                            for ln in lines:
-                                self.after(0, lambda l=ln: self.log("  " + l[:220]))
+                            app_log = getattr(self, "app_log_file", None)
+                            if app_log:
+                                with open(app_log, "a", encoding="utf-8", errors="ignore") as f:
+                                    for ln in lines:
+                                        f.write("[核心] %s\n" % ln[:300])
                     except Exception:
                         pass
             except Exception as e:
