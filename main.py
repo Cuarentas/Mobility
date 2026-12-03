@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.17"
+APP_VERSION = "0.27.18"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2246,12 +2246,10 @@ class App(ctk.CTk):
             try:
                 before = set(getattr(self, "_collapsed_groups", set()) or set())
                 self._focus_group_only(g)
-                after = set(getattr(self, "_collapsed_groups", set()) or set())
-                if before != after:
-                    self.refresh_node_list(keep_selection=True, resort=False)
-                else:
-                    self._paint_group_headers()
-                    self._paint_node_buttons()
+                try:
+                    self.after(0, lambda n=best: self._focus_node_ui(n))
+                except Exception:
+                    pass
             except Exception:
                 pass
         try:
@@ -6068,58 +6066,62 @@ class App(ctk.CTk):
             self.log("局域网设备可使用本机 IP + 本地端口作为代理")
 
     def _toggle_group_collapse(self, name: str):
-        """三角形：折叠/展开。折叠尽量原地 pack_forget，避免整表重建卡死。"""
+        """三角形折叠/展开：立即改图标，异步刷新（本地/在线/单节点同一逻辑）。"""
+        if not name:
+            return
         if not hasattr(self, "_collapsed_groups") or not isinstance(self._collapsed_groups, set):
             self._collapsed_groups = set()
-        if name in self._collapsed_groups:
-            # 展开：需要重建以插入子节点
-            self._collapsed_groups.discard(name)
-            self._active_test_group = name
-            self._schedule_refresh_node_list(keep_selection=True, resort=False)
-            return
-        # 折叠：原地隐藏该组节点行
-        self._collapsed_groups.add(name)
+        name = (name or "").strip()
         try:
-            for meta in getattr(self, "_node_row_meta", None) or []:
-                n = meta.get("node")
-                row = meta.get("row")
-                if not row or not isinstance(n, dict):
-                    continue
-                g = (n.get("_group") or n.get("group") or "").strip()
-                try:
-                    gn = normalize_group_name(g, local=g.startswith("本地")) or g
-                except Exception:
-                    gn = g
-                if g == name or gn == name:
-                    try:
-                        row.pack_forget()
-                    except Exception:
-                        pass
+            name_n = normalize_group_name(name, local=name.startswith("本地")) or name
+        except Exception:
+            name_n = name
+        key = name_n or name
+        aliases = {x for x in (name, name_n, key) if x}
+        is_collapsed = any(a in self._collapsed_groups for a in aliases)
+        if is_collapsed:
+            for a in list(aliases):
+                self._collapsed_groups.discard(a)
+            self._active_test_group = key
+            mark = "▾"
+        else:
+            self._collapsed_groups.add(key)
+            # 同时写入原始名，兼容旧状态
+            self._collapsed_groups.add(name)
+            mark = "▸"
+        try:
             for item in getattr(self, "_group_header_meta", None) or []:
-                if item.get("name") == name:
+                gn = (item.get("name") or "").strip()
+                try:
+                    gnn = normalize_group_name(gn, local=gn.startswith("本地")) or gn
+                except Exception:
+                    gnn = gn
+                if gn in aliases or gnn in aliases:
                     tri = item.get("tri")
-                    if tri:
+                    if tri is not None:
                         try:
-                            tri.configure(text="▸")
+                            tri.configure(text=mark)
                         except Exception:
                             pass
-                    break
-            try:
-                self._paint_group_headers()
-            except Exception:
-                pass
         except Exception:
-            self._schedule_refresh_node_list(keep_selection=True, resort=False)
+            pass
+        self._schedule_refresh_node_list(keep_selection=True, resort=False)
 
     def _on_group_header_click(self, name: str):
-        """单击分组标题：只选中高亮，不重建列表。"""
+        """单击分组标题：选中；若折叠则展开。"""
         if not hasattr(self, "_collapsed_groups") or not isinstance(self._collapsed_groups, set):
             self._collapsed_groups = set()
-        # 选中分组；若折叠则展开
-        was_collapsed = name in self._collapsed_groups
-        self._active_test_group = name
+        name = (name or "").strip()
+        try:
+            key = normalize_group_name(name, local=name.startswith("本地")) or name
+        except Exception:
+            key = name
+        self._active_test_group = key
+        aliases = {x for x in (name, key) if x}
+        was_collapsed = any(a in self._collapsed_groups for a in aliases)
         if was_collapsed:
-            self._collapsed_groups.discard(name)
+            for a in list(aliases):
+                self._collapsed_groups.discard(a)
             self._schedule_refresh_node_list(keep_selection=True, resort=False)
         else:
             try:
@@ -6195,26 +6197,19 @@ class App(ctk.CTk):
 
 
     def _focus_group_only(self, keep_name: str):
-        """只展开 keep_name，其余分组全部收起。"""
+        """展开 keep_name（不强制收起其它组，避免列表被抽空）。"""
         keep_name = (keep_name or "").strip()
         if not keep_name:
             return
         if not hasattr(self, "_collapsed_groups") or not isinstance(self._collapsed_groups, set):
             self._collapsed_groups = set()
-        # 收集全部分组名
-        names = set()
-        for n in self.nodes or []:
-            if not isinstance(n, dict):
-                continue
-            g = (n.get("_group") or n.get("group") or "").strip()
-            if g:
-                names.add(g)
-        for g in names:
-            if g == keep_name:
-                self._collapsed_groups.discard(g)
-            else:
-                self._collapsed_groups.add(g)
-        self._active_test_group = keep_name
+        try:
+            key = normalize_group_name(keep_name, local=keep_name.startswith("本地")) or keep_name
+        except Exception:
+            key = keep_name
+        self._collapsed_groups.discard(keep_name)
+        self._collapsed_groups.discard(key)
+        self._active_test_group = key
 
     def _paint_group_headers(self):
         """只更新分组标题高亮，不重建节点列表。"""
@@ -6447,7 +6442,11 @@ class App(ctk.CTk):
             for kind, payload in display:
                 if kind == "group":
                     g = payload
-                    is_collapsed = g in collapsed
+                    try:
+                        g_norm = normalize_group_name(g, local=g.startswith("本地")) or g
+                    except Exception:
+                        g_norm = g
+                    is_collapsed = (g in collapsed) or (g_norm in collapsed)
                     mark = "▸" if is_collapsed else "▾"
                     cnt = len(groups.get(g, []))
                     is_active = (getattr(self, "_active_test_group", None) or "") == g
@@ -9399,13 +9398,20 @@ class App(ctk.CTk):
 
 
     def _auto_failover_next(self):
-        """探测失败后按延迟切换；轻量静默，避免卡顿。"""
+        """探测失败后切换到同组下一低延迟节点。"""
         if getattr(self, "_halt_actions", False):
             return
         if getattr(self, "_failover_running", False):
             return
-        if getattr(self, "_manual_node_lock", False):
-            return
+        # 手动选择后仅 3 秒冷却，避免永久锁死自动切换
+        try:
+            import time as _t
+            ts = float(getattr(self, "_manual_select_ts", 0) or 0)
+            if getattr(self, "_manual_node_lock", False) and (_t.time() - ts) < 3.0:
+                self.log("刚手动选节点，3 秒内跳过自动切换")
+                return
+        except Exception:
+            pass
         if not getattr(self, "is_running", False):
             return
         self._failover_running = True
@@ -9420,12 +9426,14 @@ class App(ctk.CTk):
                     tried.add(node_key(cur))
             except Exception:
                 pass
-            prefer_g = (
-                (getattr(self, "_last_tested_group", None) or "").strip()
-                or (getattr(self, "_active_test_group", None) or "").strip()
-            )
-            if not prefer_g and cur:
+            prefer_g = ""
+            if isinstance(cur, dict):
                 prefer_g = (cur.get("_group") or cur.get("group") or "").strip()
+            if not prefer_g:
+                prefer_g = (
+                    (getattr(self, "_active_test_group", None) or "").strip()
+                    or (getattr(self, "_last_tested_group", None) or "").strip()
+                )
 
             def _gnorm(g):
                 g = (g or "").strip()
@@ -9454,13 +9462,15 @@ class App(ctk.CTk):
                 break
             if not nxt:
                 self.log("警告：本组已无更多可自动切换的节点")
+                self._failover_running = False
                 return
             try:
                 tried.add(node_key(nxt))
             except Exception:
                 pass
-            if len(tried) > 6:
+            if len(tried) > 8:
                 self.log("警告：自动切换次数已达上限")
+                self._failover_running = False
                 return
             self.log(
                 "尝试自动切换节点 → %s（%sms）"
@@ -9468,9 +9478,8 @@ class App(ctk.CTk):
             )
 
             def _do():
-                if getattr(self, "_halt_actions", False):
-                    return
                 try:
+                    self._manual_node_lock = False
                     ok = self.switch_to_node(nxt, reason="自动切换", keep_proxy=True, quiet=True)
                     if ok and not getattr(self, "_halt_actions", False):
                         try:
@@ -9479,17 +9488,30 @@ class App(ctk.CTk):
                             pass
                         try:
                             self._skip_post_probe = False
-                            self._probe_after_id = self.after(1800, self._post_start_probe)
+                            self._probe_after_id = self.after(2000, self._post_start_probe)
+                        except Exception:
+                            pass
+                    elif not getattr(self, "_halt_actions", False):
+                        try:
+                            self.after(0, lambda: self.log("自动切换未成功，将尝试下一个"))
+                            self._failover_after_id = self.after(800, self._auto_failover_next)
                         except Exception:
                             pass
                 except Exception as e:
                     try:
-                        self.log("自动切换失败：%s" % e)
+                        self.after(0, lambda: self.log("自动切换失败：%s" % e))
                     except Exception:
                         pass
+                finally:
+                    self._failover_running = False
 
             Thread(target=_do, daemon=True).start()
-        finally:
+            return
+        except Exception as e:
+            try:
+                self.log("自动切换异常：%s" % e)
+            except Exception:
+                pass
             self._failover_running = False
 
 
