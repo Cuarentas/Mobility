@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.11"
+APP_VERSION = "0.27.12"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1605,23 +1605,46 @@ class App(ctk.CTk):
         self.sub_select.set("（无订阅）")
         self.sub_select.pack(side="left", padx=(6, 4))
         # 右侧按钮先 pack，URL 再 fill 中间剩余空间，一直顶到「加载」前
+        try:
+            self._init_action_icons(20)
+        except Exception:
+            pass
+        _ib, _gap = 34, 4
         self.import_menu_btn = ctk.CTkButton(
-            row1, text="导入 ▾", width=72, height=32, fg_color="#0EA5E9",
-            command=self.open_import_menu
+            row1, text="" if getattr(self, "_ico_import", None) else "导",
+            image=getattr(self, "_ico_import", None),
+            width=_ib, height=_ib, fg_color="#0EA5E9", hover_color="#0284C7",
+            corner_radius=8, command=self.open_import_menu,
         )
-        self.import_menu_btn.pack(side="right", padx=(2, 0))
+        self.import_menu_btn.pack(side="right", padx=(_gap, 0))
         self.node_menu_btn = ctk.CTkButton(
-            row1, text="节点工具 ▾", width=96, height=32, fg_color="#7C3AED",
-            command=self.open_node_menu
+            row1, text="" if getattr(self, "_ico_node_tools", None) else "工",
+            image=getattr(self, "_ico_node_tools", None),
+            width=_ib, height=_ib, fg_color="#7C3AED", hover_color="#6D28D9",
+            corner_radius=8, command=self.open_node_menu,
         )
-        self.node_menu_btn.pack(side="right", padx=2)
+        self.node_menu_btn.pack(side="right", padx=_gap)
         self.sub_menu_btn = ctk.CTkButton(
-            row1, text="订阅管理 ▾", width=96, height=32, fg_color="#0D9488",
-            command=self.open_sub_menu
+            row1, text="" if getattr(self, "_ico_sub_mgr", None) else "订",
+            image=getattr(self, "_ico_sub_mgr", None),
+            width=_ib, height=_ib, fg_color="#0D9488", hover_color="#0F766E",
+            corner_radius=8, command=self.open_sub_menu,
         )
-        self.sub_menu_btn.pack(side="right", padx=2)
-        self.load_btn = ctk.CTkButton(row1, text="加载", width=60, height=32, command=self.load_nodes_thread)
-        self.load_btn.pack(side="right", padx=2)
+        self.sub_menu_btn.pack(side="right", padx=_gap)
+        self.load_btn = ctk.CTkButton(
+            row1, text="" if getattr(self, "_ico_load", None) else "载",
+            image=getattr(self, "_ico_load", None),
+            width=_ib, height=_ib, fg_color="#2563EB", hover_color="#1D4ED8",
+            corner_radius=8, command=self.load_nodes_thread,
+        )
+        self.load_btn.pack(side="right", padx=_gap)
+        try:
+            self._bind_hover_tip(self.load_btn, "加载订阅", delay_ms=2000)
+            self._bind_hover_tip(self.sub_menu_btn, "订阅管理", delay_ms=2000)
+            self._bind_hover_tip(self.node_menu_btn, "节点工具", delay_ms=2000)
+            self._bind_hover_tip(self.import_menu_btn, "导入", delay_ms=2000)
+        except Exception:
+            pass
         self.url_box = ctk.CTkFrame(row1, height=32, corner_radius=6,
                                     fg_color=("#F1F5F9", "#1E293B"), border_width=1,
                                     border_color=("#CBD5E1", "#334155"))
@@ -1658,46 +1681,48 @@ class App(ctk.CTk):
         self.mode_combo.pack(side="left", padx=(2, 4))
         right2 = ctk.CTkFrame(row2, fg_color="transparent")
         right2.pack(side="right")
-        _ib_w, _ib_h = 36, 36
+        _ib_w = _ib_h = 34
+        _gap = 4
         try:
-            self._init_action_icons(22)
+            self._init_action_icons(20)
         except Exception:
             pass
         _img_all = getattr(self, "_ico_test_all", None)
         _img_grp = getattr(self, "_ico_test_group", None)
         _img_start = getattr(self, "_ico_start", None)
         _img_stop = getattr(self, "_ico_stop", None)
-        self.test_all_btn = ctk.CTkButton(
-            right2, text="" if _img_all else "↻",
-            image=_img_all, width=_ib_w, height=_ib_h,
-            fg_color="#2563EB", hover_color="#1D4ED8",
-            corner_radius=8, command=self.test_all_thread,
-        )
-        self.test_all_btn.pack(side="left", padx=(2, 4))
+        # 测速所选在前，测速全部在后
         self.test_group_btn = ctk.CTkButton(
             right2, text="" if _img_grp else "⚡",
             image=_img_grp, width=_ib_w, height=_ib_h,
             fg_color="#0D9488", hover_color="#0F766E",
             corner_radius=8, command=self.test_current_group_thread,
         )
-        self.test_group_btn.pack(side="left", padx=4)
+        self.test_group_btn.pack(side="left", padx=_gap)
+        self.test_all_btn = ctk.CTkButton(
+            right2, text="" if _img_all else "↻",
+            image=_img_all, width=_ib_w, height=_ib_h,
+            fg_color="#2563EB", hover_color="#1D4ED8",
+            corner_radius=8, command=self.test_all_thread,
+        )
+        self.test_all_btn.pack(side="left", padx=_gap)
         self.start_btn = ctk.CTkButton(
             right2, text="" if _img_start else "▷",
             image=_img_start, width=_ib_w, height=_ib_h,
             fg_color="#2563EB", hover_color="#1D4ED8",
             corner_radius=8, command=self.start_proxy_thread,
         )
-        self.start_btn.pack(side="left", padx=(10, 4))
+        self.start_btn.pack(side="left", padx=(_gap * 2, _gap))
         self.stop_btn = ctk.CTkButton(
             right2, text="" if _img_stop else "■",
             image=_img_stop, width=_ib_w, height=_ib_h,
             fg_color="#DC2626", hover_color="#B91C1C",
             corner_radius=8, command=self.stop_proxy,
         )
-        self.stop_btn.pack(side="left", padx=(4, 2))
+        self.stop_btn.pack(side="left", padx=_gap)
         try:
-            self._bind_hover_tip(self.test_all_btn, "测速全部", delay_ms=2000)
             self._bind_hover_tip(self.test_group_btn, "测速所选分组", delay_ms=2000)
+            self._bind_hover_tip(self.test_all_btn, "测速全部", delay_ms=2000)
             self._bind_hover_tip(self.start_btn, "启动代理", delay_ms=2000)
             self._bind_hover_tip(self.stop_btn, "停止代理", delay_ms=2000)
         except Exception:
@@ -2213,6 +2238,7 @@ class App(ctk.CTk):
         try:
             import time as _t
             self._manual_select_ts = _t.time()
+            self._manual_node_lock = True  # 手动选择后禁止自动切换
             self._failover_tried = set()
         except Exception:
             pass
@@ -4405,6 +4431,8 @@ class App(ctk.CTk):
             "开始并行测速", "测速完成", "进度 ", "已选择最低延迟",
             "开始测速", "测速所选", "测速全部",
             "连通探测", "代理连通",
+            "自动切换", "手动选择", "跳过自动", "无更多", "切换节点",
+            "本组没有", "不跨组",
         )):
             return True
         # 排除其它噪声
@@ -7224,6 +7252,11 @@ class App(ctk.CTk):
             self.log("没有测速成功的节点，请先点「当前分组测速」或「测速全部」")
             return
         self.current_node = best
+        try:
+            self._manual_node_lock = False  # 测速自动优选，允许后续故障转移
+            self._failover_tried = set()
+        except Exception:
+            pass
         self._selected_label = best.get("_label") or best.get("name")
         self._pending_node = best
         self._pending_label = self._selected_label
@@ -9168,9 +9201,10 @@ class App(ctk.CTk):
         """切换到指定节点；keep_proxy=True 时不还原系统代理，实现不断线切换。"""
         if not node or not isinstance(node, dict):
             return False
-        if getattr(self, "_switching_node", False) or getattr(self, "_starting", False):
+        if getattr(self, "_switching_node", False):
             return False
         self._switching_node = True
+        self._starting = False
         try:
             live = self.resolve_live_node(node) if hasattr(self, "resolve_live_node") else node
             if live:
@@ -9227,19 +9261,23 @@ class App(ctk.CTk):
             self._switching_node = False
 
     def _auto_failover_next(self):
-        """探测失败后按延迟依次尝试下一个可用节点（保留手动选择能力）。"""
-        if not getattr(self, "is_running", False):
-            return
+        """探测失败后按延迟依次尝试下一个可用节点。
+
+        - 用户手动选节点后不再自动切换（直到用户再次测速/启动自动选路）
+        - 仅在当前测速/所属分组内切换，不跨组
+        """
         if getattr(self, "_failover_running", False):
             return
-        # 用户刚手动确认节点后短时间内不抢切
-        try:
-            import time as _t
-            if _t.time() - float(getattr(self, "_manual_select_ts", 0) or 0) < 8:
-                self.log("已保留手动选择节点，暂不自动切换")
-                return
-        except Exception:
-            pass
+        if getattr(self, "_manual_node_lock", False):
+            self.log("已手动选择节点，跳过自动切换")
+            return
+        if not getattr(self, "is_running", False):
+            # 启动后瞬时状态：稍后再试一次
+            try:
+                self.after(800, self._auto_failover_next)
+            except Exception:
+                pass
+            return
         self._failover_running = True
         try:
             tried = getattr(self, "_failover_tried", None)
@@ -9252,7 +9290,32 @@ class App(ctk.CTk):
                     tried.add(node_key(cur))
             except Exception:
                 pass
-            candidates = self._sorted_nodes_by_latency()
+            # 限定分组
+            prefer_g = (
+                (getattr(self, "_last_tested_group", None) or "").strip()
+                or (getattr(self, "_active_test_group", None) or "").strip()
+            )
+            if not prefer_g and cur:
+                prefer_g = (cur.get("_group") or cur.get("group") or "").strip()
+            prefer_n = prefer_g
+            try:
+                if prefer_g:
+                    prefer_n = normalize_group_name(prefer_g, local=prefer_g.startswith("本地")) or prefer_g
+            except Exception:
+                prefer_n = prefer_g
+
+            candidates = []
+            for n in self._sorted_nodes_by_latency():
+                if prefer_g or prefer_n:
+                    g = (n.get("_group") or n.get("group") or "").strip()
+                    try:
+                        gn = normalize_group_name(g, local=g.startswith("本地")) or g
+                    except Exception:
+                        gn = g
+                    if g != prefer_g and g != prefer_n and gn != prefer_g and gn != prefer_n:
+                        continue
+                candidates.append(n)
+
             nxt = None
             for n in candidates:
                 try:
@@ -9261,29 +9324,50 @@ class App(ctk.CTk):
                     continue
                 if k in tried:
                     continue
-                lat = self._node_latency_key(n)
-                if lat >= 10**9:
+                if self._node_latency_key(n) >= 10**9:
                     continue
                 nxt = n
                 break
             if not nxt:
-                self.log("警告：已无更多低延迟节点可自动切换")
+                self.log("警告：本组已无更多可自动切换的节点")
                 return
             try:
                 tried.add(node_key(nxt))
             except Exception:
                 pass
-            # 限制单轮自动切换次数
             if len(tried) > 8:
                 self.log("警告：自动切换次数已达上限，请手动选择节点")
                 return
             self.log(
-                "节点不可用，自动切换至下一低延迟：%s（%sms）"
-                % (nxt.get("name") or "", self._node_latency_key(nxt))
+                "尝试自动切换节点 → %s（%sms）分组：%s"
+                % (
+                    nxt.get("name") or "",
+                    self._node_latency_key(nxt),
+                    (nxt.get("_group") or nxt.get("group") or ""),
+                )
             )
-            self.switch_to_node(nxt, reason="自动故障转移", keep_proxy=True)
+            # 在后台线程切换，避免卡 UI
+            def _do():
+                try:
+                    ok = self.switch_to_node(nxt, reason="自动切换", keep_proxy=True)
+                    if ok:
+                        try:
+                            self.after(0, lambda n=nxt: self._scroll_to_node(n))
+                        except Exception:
+                            pass
+                        try:
+                            self.after(0, lambda: self.refresh_node_list(keep_selection=True, resort=False))
+                        except Exception:
+                            pass
+                except Exception as e:
+                    try:
+                        self.log("自动切换失败：%s" % e)
+                    except Exception:
+                        pass
+            Thread(target=_do, daemon=True).start()
         finally:
             self._failover_running = False
+
 
     def _post_start_probe(self):
         """启动后经本地代理探测外网；失败仅提示，不停止代理。"""
@@ -9378,7 +9462,7 @@ class App(ctk.CTk):
                         "警告：连通探测未通过：%s（将尝试自动切换节点）" % e
                     ))
                     try:
-                        self.after(600, self._auto_failover_next)
+                        self.after(1000, self._auto_failover_next)
                     except Exception:
                         pass
                     try:
@@ -9436,8 +9520,10 @@ class App(ctk.CTk):
 
 
 
-    def _init_action_icons(self, size: int = 22):
-        """加载或生成加粗操作图标（测速全部/所选、启动、停止）。"""
+    def _init_action_icons(self, size: int = 20):
+        """加载或生成加粗操作图标。"""
+        if getattr(self, "_action_icons_ready", False) and getattr(self, "_ico_test_all", None) is not None:
+            return
         try:
             from PIL import Image, ImageDraw
             import math as _math
@@ -9450,24 +9536,24 @@ class App(ctk.CTk):
             d = ImageDraw.Draw(img)
             cx = cy = s // 2
             if kind == "test_all":
-                d.arc([8, 10, 56, 58], start=200, end=340, fill=(255, 255, 255, 255), width=7)
-                for ang_deg in (210, 270, 330):
-                    a = _math.radians(ang_deg)
+                d.ellipse([8, 8, 56, 56], outline=(255, 255, 255, 255), width=5)
+                for ang_deg in range(0, 360, 30):
+                    a = _math.radians(ang_deg - 90)
                     d.line(
                         [
-                            (cx + 18 * _math.cos(a), cy + 18 * _math.sin(a)),
+                            (cx + 20 * _math.cos(a), cy + 20 * _math.sin(a)),
                             (cx + 26 * _math.cos(a), cy + 26 * _math.sin(a)),
                         ],
                         fill=(255, 255, 255, 255),
                         width=3,
                     )
-                a = _math.radians(300)
+                a = _math.radians(-50)
                 d.line(
-                    [(cx, cy + 4), (cx + 16 * _math.cos(a), cy + 16 * _math.sin(a))],
+                    [(cx, cy), (cx + 16 * _math.cos(a), cy + 16 * _math.sin(a))],
                     fill=(255, 255, 255, 255),
                     width=4,
                 )
-                d.ellipse([cx - 4, cy, cx + 4, cy + 8], fill=(255, 255, 255, 255))
+                d.ellipse([cx - 4, cy - 4, cx + 4, cy + 4], fill=(255, 255, 255, 255))
             elif kind == "test_group":
                 d.polygon(
                     [(38, 6), (16, 34), (30, 34), (22, 58), (50, 26), (34, 26)],
@@ -9477,6 +9563,25 @@ class App(ctk.CTk):
                 d.polygon([(20, 12), (20, 52), (50, 32)], fill=(255, 255, 255, 255))
             elif kind == "stop":
                 d.rounded_rectangle([18, 18, 46, 46], radius=3, fill=(255, 255, 255, 255))
+            elif kind == "load":
+                d.polygon(
+                    [(32, 10), (18, 28), (26, 28), (26, 40), (38, 40), (38, 28), (46, 28)],
+                    fill=(255, 255, 255, 255),
+                )
+                d.rectangle([16, 46, 48, 52], fill=(255, 255, 255, 255))
+            elif kind == "sub_mgr":
+                for y in (18, 30, 42):
+                    d.rounded_rectangle([14, y, 50, y + 8], radius=2, fill=(255, 255, 255, 255))
+            elif kind == "node_tools":
+                d.ellipse([12, 12, 38, 38], outline=(255, 255, 255, 255), width=5)
+                d.line([(35, 35), (50, 50)], fill=(255, 255, 255, 255), width=6)
+                d.rectangle([46, 46, 54, 54], fill=(255, 255, 255, 255))
+            elif kind == "import":
+                d.rounded_rectangle([14, 30, 50, 52], radius=4, outline=(255, 255, 255, 255), width=4)
+                d.polygon(
+                    [(32, 8), (20, 22), (28, 22), (28, 34), (36, 34), (36, 22), (44, 22)],
+                    fill=(255, 255, 255, 255),
+                )
             return img
 
         def _to_ctk(im):
@@ -9485,37 +9590,27 @@ class App(ctk.CTk):
             except Exception:
                 return None
 
-        # 优先读 assets，缺失则内存生成（单文件也可用）
-        folder = None
-        try:
-            base = Path(getattr(self, "base_dir", None) or get_base_dir())
-            for c in (base / "assets", get_base_dir() / "assets"):
-                if c.is_dir():
-                    folder = c
-                    break
-        except Exception:
-            folder = None
-
-        def _load_or_gen(name, kind):
-            if folder is not None:
-                fp = folder / name
-                if fp.exists():
-                    try:
-                        return _to_ctk(Image.open(fp).convert("RGBA"))
-                    except Exception:
-                        pass
-            return _to_ctk(_gen(kind))
-
-        self._ico_test_all = _load_or_gen("icon_test_all.png", "test_all")
-        self._ico_test_group = _load_or_gen("icon_test_group.png", "test_group")
-        self._ico_start = _load_or_gen("icon_start.png", "start")
-        self._ico_stop = _load_or_gen("icon_stop.png", "stop")
-        self._ico_running = _load_or_gen("icon_running.png", "running") or self._ico_start
+        self._ico_test_all = _to_ctk(_gen("test_all"))
+        self._ico_test_group = _to_ctk(_gen("test_group"))
+        self._ico_start = _to_ctk(_gen("start"))
+        self._ico_stop = _to_ctk(_gen("stop"))
+        self._ico_running = _to_ctk(_gen("running")) or self._ico_start
+        self._ico_load = _to_ctk(_gen("load"))
+        self._ico_sub_mgr = _to_ctk(_gen("sub_mgr"))
+        self._ico_node_tools = _to_ctk(_gen("node_tools"))
+        self._ico_import = _to_ctk(_gen("import"))
+        self._action_icons_ready = True
 
     def _bind_hover_tip(self, widget, text: str, delay_ms: int = 2000):
         """鼠标悬停 delay_ms 后显示提示，移出即消失。"""
         if widget is None:
             return
+        try:
+            if getattr(widget, "_mob_tip_bound", None) == text:
+                return
+            widget._mob_tip_bound = text
+        except Exception:
+            pass
         state = {"after": None, "tip": None}
 
         def _hide():
