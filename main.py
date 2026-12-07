@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.0"
+APP_VERSION = "0.30.1"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2194,25 +2194,24 @@ class App(ctk.CTk):
 
 
         try:
-            self.status_bar = ctk.CTkFrame(self, fg_color=("#E5E7EB", "#374151"), height=34, corner_radius=0)
+            self.status_bar = ctk.CTkFrame(self, fg_color=("#E5E7EB", "#374151"), height=30, corner_radius=0)
             left_s = ctk.CTkFrame(self.status_bar, fg_color="transparent")
-            left_s.pack(side="left", padx=8, pady=4)
-            self.status_inbound_label = ctk.CTkLabel(left_s, text="本地: socks/http --", font=("Microsoft YaHei UI", 11))
-            self.status_inbound_label.pack(side="left", padx=(0, 10))
-            self.status_sysproxy_label = ctk.CTkLabel(left_s, text="系统代理: --", font=("Microsoft YaHei UI", 11))
-            self.status_sysproxy_label.pack(side="left", padx=(0, 10))
-            ctk.CTkButton(left_s, text="清除系统代理", width=90, height=24, command=self.clear_system_proxy_manual).pack(side="left", padx=(0, 8))
-            mid_s = ctk.CTkFrame(self.status_bar, fg_color="transparent")
-            mid_s.pack(side="left", padx=8, pady=4)
-            self.status_route_label = ctk.CTkLabel(mid_s, text="路由: 规则", font=("Microsoft YaHei UI", 11))
-            self.status_route_label.pack(side="left")
-            right_s = ctk.CTkFrame(self.status_bar, fg_color="transparent")
-            right_s.pack(side="right", padx=8, pady=4)
-            self.status_node_label = ctk.CTkLabel(right_s, text="节点: 无", font=("Microsoft YaHei UI", 11), anchor="e")
-            self.status_node_label.pack(side="left", padx=(0, 10))
-            self.status_speed_label = ctk.CTkLabel(right_s, text="↑0 B/s  ↓0 B/s", font=("Consolas", 11))
-            self.status_speed_label.pack(side="left")
-            # 关键：先底栏再 body，保证状态栏始终可见
+            left_s.pack(side="left", padx=10, pady=3)
+            self.status_inbound_label = ctk.CTkLabel(
+                left_s, text="本地: socks:-- / http:--", font=("Microsoft YaHei UI", 11)
+            )
+            self.status_inbound_label.pack(side="left", padx=(0, 14))
+            self.status_sysproxy_label = ctk.CTkLabel(
+                left_s, text="系统代理: --", font=("Microsoft YaHei UI", 11)
+            )
+            self.status_sysproxy_label.pack(side="left", padx=(0, 14))
+            self.status_node_label = ctk.CTkLabel(
+                left_s, text="节点: 无", font=("Microsoft YaHei UI", 11), anchor="w"
+            )
+            self.status_node_label.pack(side="left")
+            # 兼容旧代码引用（不再显示）
+            self.status_route_label = None
+            self.status_speed_label = None
             try:
                 body.pack_forget()
             except Exception:
@@ -5316,6 +5315,16 @@ class App(ctk.CTk):
         except Exception:
             pass
 
+    def clear_system_proxy(self):
+        """还原/清除本软件写入的系统代理。"""
+        try:
+            self.set_system_proxy(False)
+        except Exception:
+            try:
+                self.restore_proxy_backup()
+            except Exception:
+                pass
+
     def clear_system_proxy_manual(self):
         try:
             self.clear_system_proxy()
@@ -5345,14 +5354,10 @@ class App(ctk.CTk):
             self.status_inbound_label.configure(text="本地: socks:%s / http:%s" % (sp, hp))
             en = bool(getattr(self, "is_running", False))
             self.status_sysproxy_label.configure(text=("系统代理: 已设置" if en else "系统代理: 未设置"))
-            mode = getattr(self, "proxy_mode", None) or "规则模式"
-            self.status_route_label.configure(text="路由: %s" % mode)
             n = getattr(self, "current_node", None) or getattr(self, "selected_node", None)
             if isinstance(n, dict):
-                nm = str(n.get("name") or n.get("address") or "节点")[:28]
-                d = n.get("delay")
-                extra = (" %sms" % d) if d not in (None, "", 0) else ""
-                self.status_node_label.configure(text="节点: %s%s" % (nm, extra))
+                nm = str(n.get("name") or n.get("address") or "节点")[:36]
+                self.status_node_label.configure(text="节点: %s" % nm)
             else:
                 self.status_node_label.configure(text="节点: 无")
         except Exception:
