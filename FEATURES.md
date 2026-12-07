@@ -3,6 +3,7 @@
 > 本文件由开发维护；GitHub Actions 构建时会自动写入 README，请随功能变更更新本节。
 
 ## 核心能力
+- **四核心内置**：Xray、sing-box、Mihomo、Hysteria（构建写入 core/，可在「更新核心」中分别检查/更新）
 - 多核心：Xray / sing-box / Mihomo / Hysteria（可自动或按协议指定）
 - 协议：VMess / VLESS / Trojan / Shadowsocks / SOCKS / Hysteria2 / TUIC / anytls / WireGuard / MASQUE 等
 - 订阅：多订阅分组（在线 / 本地 / 单节点 / 收藏），更新状态显示

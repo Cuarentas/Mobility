@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.6"
+APP_VERSION = "0.29.7"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1353,7 +1353,10 @@ def build_outbound(node: dict) -> dict:
         if network == "websocket":
             network = "ws"
         stream = {"network": network}
-        tls_flag = str(node.get("tls") or "").lower().strip()
+        tls_flag = str(node.get("tls") or node.get("security") or "").lower().strip()
+        if tls_flag in ("auto", "aes-128-gcm", "chacha20-poly1305", "none", "zero"):
+            # security 也可能是加密方式，不是传输层 TLS
+            tls_flag = str(node.get("tls") or "").lower().strip()
         sni = (node.get("sni") or node.get("host") or node.get("address") or "")
         host_hdr = (node.get("host") or node.get("sni") or "").strip()
         fp = str(node.get("fp") or "chrome").strip() or "chrome"
@@ -1434,8 +1437,7 @@ def build_outbound(node: dict) -> dict:
             net = (stream.get("network") or "tcp").lower()
         except Exception:
             net = "tcp"
-        if sec != "reality" and net in ("tcp", "raw", ""):
-            out["mux"] = {"enabled": True, "concurrency": 8}
+        # VMess 默认关闭 Mux，与 v2rayN 常见配置一致，避免 WS/CDN 异常
         return out
 
     if protocol == "vless":
@@ -2147,12 +2149,23 @@ class App(ctk.CTk):
         self.log_autoscroll_sw.pack(side="right", padx=10)
         log_tools = ctk.CTkFrame(log_head, fg_color="transparent")
         log_tools.pack(side="right", padx=(0, 4))
-        self.log_filter_entry = ctk.CTkEntry(log_tools, width=160, height=26, placeholder_text="过滤器(支持正则)")
+        self.log_filter_entry = ctk.CTkEntry(log_tools, width=140, height=26, placeholder_text="过滤器(支持正则)")
         self.log_filter_entry.pack(side="left", padx=(0, 4))
         self.log_filter_entry.bind("<KeyRelease>", lambda e: self.apply_log_filter())
-        ctk.CTkButton(log_tools, text="复制", width=48, height=26, command=self.copy_log).pack(side="left", padx=2)
-        ctk.CTkButton(log_tools, text="清空", width=48, height=26, fg_color="#DC2626", command=self.clear_log).pack(side="left", padx=2)
-        self.log_box = ctk.CTkTextbox(log_frame, height=200, font=("Consolas", 11))
+        ctk.CTkLabel(log_tools, text="高度", font=("Microsoft YaHei UI", 11)).pack(side="left", padx=(4, 2))
+        self.log_height_var = ctk.StringVar(value=str(getattr(self, "log_height_px", 200) or 200))
+        self.log_height_combo = ctk.CTkComboBox(
+            log_tools, values=["120", "160", "200", "260", "320", "400", "520"],
+            width=70, height=26, variable=self.log_height_var, command=self.on_log_height_change,
+        )
+        self.log_height_combo.pack(side="left", padx=(0, 6))
+        ctk.CTkButton(log_tools, text="📋", width=36, height=26, command=self.copy_log).pack(side="left", padx=2)
+        ctk.CTkButton(log_tools, text="🗑", width=36, height=26, fg_color="#DC2626", command=self.clear_log).pack(side="left", padx=2)
+        try:
+            _lh = int(self.log_height_var.get() or 200)
+        except Exception:
+            _lh = 200
+        self.log_box = ctk.CTkTextbox(log_frame, height=max(100, min(800, _lh)), font=("Consolas", 11))
         self.log_box.pack(fill="both", expand=True, pady=4)
         self._log_lines = []
         self._log_autoscroll = True
@@ -2173,7 +2186,37 @@ class App(ctk.CTk):
         except Exception:
             pass
 
+
+        try:
+            self.status_bar = ctk.CTkFrame(body, fg_color=("gray88", "gray18"), height=32, corner_radius=6)
+            self.status_bar.pack(side="bottom", fill="x", pady=(4, 0))
+            self.status_bar.pack_propagate(False)
+            left_s = ctk.CTkFrame(self.status_bar, fg_color="transparent")
+            left_s.pack(side="left", padx=8)
+            self.status_inbound_label = ctk.CTkLabel(left_s, text="本地: socks/http --", font=("Microsoft YaHei UI", 11))
+            self.status_inbound_label.pack(side="left", padx=(0, 10))
+            self.status_sysproxy_label = ctk.CTkLabel(left_s, text="系统代理: --", font=("Microsoft YaHei UI", 11))
+            self.status_sysproxy_label.pack(side="left", padx=(0, 10))
+            ctk.CTkButton(left_s, text="清除系统代理", width=90, height=24, command=self.clear_system_proxy_manual).pack(side="left", padx=(0, 8))
+            mid_s = ctk.CTkFrame(self.status_bar, fg_color="transparent")
+            mid_s.pack(side="left", padx=8)
+            self.status_route_label = ctk.CTkLabel(mid_s, text="路由: 规则", font=("Microsoft YaHei UI", 11))
+            self.status_route_label.pack(side="left")
+            right_s = ctk.CTkFrame(self.status_bar, fg_color="transparent")
+            right_s.pack(side="right", padx=8)
+            self.status_node_label = ctk.CTkLabel(right_s, text="节点: 无", font=("Microsoft YaHei UI", 11), width=220, anchor="e")
+            self.status_node_label.pack(side="left", padx=(0, 10))
+            self.status_speed_label = ctk.CTkLabel(right_s, text="↑0 B/s  ↓0 B/s", font=("Consolas", 11))
+            self.status_speed_label.pack(side="left")
+        except Exception:
+            pass
+
         self.log("Mobility 已启动")
+        try:
+            self.after(500, self.refresh_status_bar)
+            self.after(3000, self._status_bar_tick)
+        except Exception:
+            pass
         try:
             # 强制刷新右侧栏，减轻首次绘制发虚
             self.update_idletasks()
@@ -5189,6 +5232,61 @@ class App(ctk.CTk):
                     self._insert_log_line(line)
             if getattr(self, "_log_autoscroll", True):
                 self.log_box.see("end")
+        except Exception:
+            pass
+
+
+    def on_log_height_change(self, value=None):
+        try:
+            h = int(value or self.log_height_var.get() or 200)
+        except Exception:
+            h = 200
+        h = max(100, min(800, h))
+        self.log_height_px = h
+        try:
+            self.log_box.configure(height=h)
+        except Exception:
+            pass
+
+    def clear_system_proxy_manual(self):
+        try:
+            self.clear_system_proxy()
+            self.log("已手动清除系统代理")
+            self.refresh_status_bar()
+        except Exception as e:
+            self.log("清除系统代理失败：%s" % e)
+
+    def _status_bar_tick(self):
+        try:
+            self.refresh_status_bar()
+        except Exception:
+            pass
+        try:
+            self.after(3000, self._status_bar_tick)
+        except Exception:
+            pass
+
+    def refresh_status_bar(self):
+        try:
+            if not getattr(self, "status_inbound_label", None):
+                return
+            try:
+                sp, hp = self.get_ports()
+            except Exception:
+                sp, hp = 10808, 10809
+            self.status_inbound_label.configure(text="本地: socks:%s / http:%s" % (sp, hp))
+            en = bool(getattr(self, "is_running", False))
+            self.status_sysproxy_label.configure(text=("系统代理: 已设置" if en else "系统代理: 未设置"))
+            mode = getattr(self, "proxy_mode", None) or "规则模式"
+            self.status_route_label.configure(text="路由: %s" % mode)
+            n = getattr(self, "current_node", None) or getattr(self, "selected_node", None)
+            if isinstance(n, dict):
+                nm = str(n.get("name") or n.get("address") or "节点")[:28]
+                d = n.get("delay")
+                extra = (" %sms" % d) if d not in (None, "", 0) else ""
+                self.status_node_label.configure(text="节点: %s%s" % (nm, extra))
+            else:
+                self.status_node_label.configure(text="节点: 无")
         except Exception:
             pass
 
@@ -10799,7 +10897,7 @@ class App(ctk.CTk):
         def _work():
             try:
                 import time as _time
-                _time.sleep(1.5)
+                _time.sleep(2.2)
                 # 先确认本地 HTTP 入站端口已监听
                 try:
                     import socket as _s
@@ -10836,18 +10934,22 @@ class App(ctk.CTk):
                 opener.addheaders = [("User-Agent", "Mozilla/5.0 MobilityProbe")]
                 urls = (
                     "http://www.gstatic.com/generate_204",
+                    "http://connectivitycheck.gstatic.com/generate_204",
                     "http://cp.cloudflare.com/",
-                    "http://captive.apple.com/",
+                    "http://captive.apple.com/hotspot-detect.html",
                 )
                 last_err = None
                 ok = False
                 code = None
                 for u in urls:
                     try:
-                        with opener.open(u, timeout=7) as resp:
+                        with opener.open(u, timeout=10) as resp:
                             code = getattr(resp, "status", None) or resp.getcode()
-                        ok = True
-                        break
+                        # 204/200/301/302 均视为代理可用
+                        if code is None or int(code) in (200, 204, 301, 302, 404) or int(code) < 500:
+                            ok = True
+                            break
+                        last_err = RuntimeError("HTTP %s" % code)
                     except Exception as e:
                         last_err = e
                         continue
