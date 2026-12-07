@@ -51,7 +51,7 @@ DEFAULT_TUN_SETTINGS = {
 }
 
 CORE_OPTIONS = ["自动", "Xray", "sing-box", "Mihomo"]
-CORE_PROTOCOLS = ["vmess", "vless", "trojan", "shadowsocks", "socks", "http", "hysteria2", "tuic", "masque"]
+CORE_PROTOCOLS = ["vmess", "vless", "trojan", "shadowsocks", "socks", "http", "hysteria2", "tuic", "masque", "anytls", "wireguard"]
 # 默认「自动」：仅在选自动时由软件推荐；用户指定 Xray/sing-box/Mihomo 则严格使用
 DEFAULT_CORE_MAP = {p: "自动" for p in CORE_PROTOCOLS}
 PROXY_MODE_DEFAULT = "规则模式"
@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.19"
+APP_VERSION = "0.27.20"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -751,6 +751,10 @@ def parse_link(link: str) -> dict | None:
         return parse_hysteria2(link)
     if link.startswith("tuic://"):
         return parse_tuic(link)
+    if link.startswith("anytls://"):
+        return parse_anytls(link)
+    if link.startswith("wg://") or link.startswith("wireguard://"):
+        return parse_wireguard_uri(link)
     return None
 
 
@@ -768,10 +772,10 @@ def parse_subscription_content(content: str) -> list[dict]:
         line = line.strip()
         if not line:
             continue
-        if not line.startswith(("vmess://", "vless://", "trojan://", "ss://", "hysteria2://", "hy2://", "tuic://")):
+        if not line.startswith(("vmess://", "vless://", "trojan://", "ss://", "hysteria2://", "hy2://", "tuic://", "anytls://", "wg://", "wireguard://")):
             try:
                 inner = b64_decode(line).strip()
-                if inner.startswith(("vmess://", "vless://", "trojan://", "ss://", "hysteria2://", "hy2://", "tuic://")):
+                if inner.startswith(("vmess://", "vless://", "trojan://", "ss://", "hysteria2://", "hy2://", "tuic://", "anytls://", "wg://", "wireguard://")):
                     line = inner
             except Exception:
                 continue
@@ -787,6 +791,67 @@ def _safe_yaml_unquote(s: str) -> str:
     if len(s) >= 2 and ((s[0] == s[-1] == '"') or (s[0] == s[-1] == "'")):
         return s[1:-1]
     return s
+
+
+
+def parse_anytls(link: str) -> dict | None:
+    """anytls://password@host:port?sni=...&fp=chrome#name"""
+    try:
+        from urllib.parse import urlparse, parse_qs, unquote
+        u = urlparse(link)
+        host = u.hostname or ""
+        port = int(u.port or 443)
+        password = unquote(u.username or "")
+        qs = parse_qs(u.query or "")
+        def _q(k, default=""):
+            v = qs.get(k) or qs.get(k.lower())
+            return (v[0] if v else default) or default
+        name = unquote(u.fragment) if u.fragment else (host or "anytls")
+        return {
+            "protocol": "anytls",
+            "name": name,
+            "address": host,
+            "port": port,
+            "password": password,
+            "sni": _q("sni") or _q("peer") or host,
+            "fp": _q("fp") or _q("fingerprint") or "chrome",
+            "alpn": _q("alpn") or "",
+            "insecure": _q("insecure", "0") in ("1", "true", "yes"),
+            "udp": True,
+        }
+    except Exception:
+        return None
+
+
+def parse_wireguard_uri(link: str) -> dict | None:
+    """wg:// or wireguard:// 简化链接：private@host:port?public=...&ip=...#name"""
+    try:
+        from urllib.parse import urlparse, parse_qs, unquote
+        u = urlparse(link)
+        host = u.hostname or ""
+        port = int(u.port or 51820)
+        private_key = unquote(u.username or "")
+        qs = parse_qs(u.query or "")
+        def _q(k, default=""):
+            v = qs.get(k) or qs.get(k.replace("_", "-"))
+            return (v[0] if v else default) or default
+        name = unquote(u.fragment) if u.fragment else (host or "wireguard")
+        return {
+            "protocol": "wireguard",
+            "name": name,
+            "address": host,
+            "port": port,
+            "private_key": private_key or _q("private-key") or _q("private_key"),
+            "public_key": _q("public") or _q("public-key") or _q("public_key"),
+            "preshared_key": _q("preshared-key") or _q("psk") or "",
+            "ip": _q("ip") or _q("address") or "",
+            "ipv6": _q("ipv6") or "",
+            "dns": _q("dns") or "",
+            "mtu": _q("mtu") or "1280",
+            "udp": True,
+        }
+    except Exception:
+        return None
 
 
 def parse_clash_proxies(text: str) -> list:
@@ -896,6 +961,35 @@ def parse_clash_proxies(text: str) -> list:
                 "sni": fields.get("sni") or "www.cloudflareaccess.com",
                 "congestion_controller": fields.get("congestion-controller") or "bbr",
                 "dns": fields.get("dns") or "",
+                "udp": True,
+            }
+        elif typ == "anytls":
+            node = {
+                "protocol": "anytls",
+                "name": name,
+                "address": server,
+                "port": port_i,
+                "password": fields.get("password") or "",
+                "sni": fields.get("sni") or fields.get("servername") or server,
+                "fp": fields.get("client-fingerprint") or fields.get("fp") or "chrome",
+                "alpn": fields.get("alpn") or "",
+                "insecure": str(fields.get("skip-cert-verify")).lower() in ("true", "1"),
+                "udp": True,
+            }
+        elif typ in ("wireguard", "wg"):
+            node = {
+                "protocol": "wireguard",
+                "name": name,
+                "address": server,
+                "port": port_i,
+                "private_key": fields.get("private-key") or fields.get("private_key") or "",
+                "public_key": fields.get("public-key") or fields.get("public_key") or "",
+                "preshared_key": fields.get("preshared-key") or fields.get("preshared_key") or fields.get("psk") or "",
+                "ip": fields.get("ip") or fields.get("address") or "",
+                "ipv6": fields.get("ipv6") or "",
+                "dns": fields.get("dns") or "",
+                "mtu": fields.get("mtu") or "1280",
+                "reserved": fields.get("reserved") or "",
                 "udp": True,
             }
         if node:
@@ -2434,7 +2528,7 @@ class App(ctk.CTk):
         # Hysteria2 / TUIC 仅 sing-box 可出站
         if proto in ("hysteria", "hysteria2", "hy2", "tuic"):
             return "sing-box"
-        if proto in ("masque", "wireguard"):
+        if proto in ("masque", "wireguard", "anytls", "wg"):
             return "Mihomo"
         # Reality + WS/HTTPUpgrade：Xray 26 已移除支持
         if sec == "reality" and net in ("ws", "websocket", "httpupgrade", "http"):
@@ -7264,16 +7358,31 @@ class App(ctk.CTk):
             self.log(f"  优: {n['name']} → {n['latency']}ms")
 
         def _finish_ui():
-            # 测速结束：轻量更新延迟显示，避免整表重建导致顶栏 8 图标闪烁卡顿
+            # 测速结束：组内按延迟重排 + 选最低延迟（不碰顶栏按钮 state）
             self.is_testing = False
             try:
-                if hasattr(self, "_update_node_latency_labels"):
-                    self._update_node_latency_labels()
-                else:
-                    self.refresh_node_list(keep_selection=True, resort=False)
+                # 全局按延迟排序，refresh 时组内再次排序
+                def _lat_key(n):
+                    if not isinstance(n, dict):
+                        return (2, 10**9)
+                    lat = n.get("latency")
+                    if lat is None:
+                        return (2, 10**9)
+                    try:
+                        v = int(lat)
+                    except Exception:
+                        return (2, 10**9)
+                    if v < 0:
+                        return (1, 10**9)
+                    return (0, v)
+                try:
+                    self.nodes.sort(key=_lat_key)
+                except Exception:
+                    pass
+                self.refresh_node_list(keep_selection=True, resort=True)
             except Exception:
                 try:
-                    self.refresh_node_list(keep_selection=True, resort=False)
+                    self._update_node_latency_labels()
                 except Exception:
                     pass
             try:
@@ -8723,6 +8832,43 @@ class App(ctk.CTk):
                 proxy["dns"] = dns
             else:
                 proxy["dns"] = ["1.1.1.1", "8.8.8.8"]
+        elif proto == "anytls":
+            proxy["type"] = "anytls"
+            proxy["password"] = node.get("password") or ""
+            proxy["sni"] = node.get("sni") or server
+            proxy["client-fingerprint"] = node.get("fp") or "chrome"
+            proxy["udp"] = True
+            proxy["skip-cert-verify"] = bool(node.get("insecure"))
+            alpn = node.get("alpn") or ""
+            if isinstance(alpn, str) and alpn.strip():
+                proxy["alpn"] = [x.strip() for x in alpn.replace(";", ",").split(",") if x.strip()]
+            elif isinstance(alpn, list):
+                proxy["alpn"] = alpn
+        elif proto in ("wireguard", "wg"):
+            proxy["type"] = "wireguard"
+            proxy["private-key"] = node.get("private_key") or node.get("private-key") or ""
+            proxy["public-key"] = node.get("public_key") or node.get("public-key") or ""
+            psk = node.get("preshared_key") or node.get("preshared-key") or ""
+            if psk:
+                proxy["preshared-key"] = psk
+            if node.get("ip"):
+                proxy["ip"] = node.get("ip")
+            if node.get("ipv6"):
+                proxy["ipv6"] = node.get("ipv6")
+            try:
+                proxy["mtu"] = int(node.get("mtu") or 1280)
+            except Exception:
+                proxy["mtu"] = 1280
+            proxy["udp"] = True
+            dns = node.get("dns") or ""
+            if isinstance(dns, str) and dns.strip():
+                # 可能是 "1.1.1.1, 8.8.8.8" 或 yaml 残留
+                proxy["dns"] = [x.strip() for x in dns.replace(";", ",").split(",") if x.strip()]
+            elif isinstance(dns, list):
+                proxy["dns"] = dns
+            reserved = node.get("reserved") or ""
+            if reserved:
+                proxy["reserved"] = reserved
         else:
             raise ValueError(f"Mihomo 暂不支持协议：{proto}")
         return proxy
@@ -8743,7 +8889,7 @@ class App(ctk.CTk):
             # 规则 / 全局 / MASQUE：统一 rule，靠 rules 决定
             clash_mode = "rule"
 
-        need_v6 = proto in ("masque",) or (":" in str(node.get("address") or ""))
+        need_v6 = proto in ("masque", "wireguard", "wg") or (":" in str(node.get("address") or ""))
 
         rules = [
             "IP-CIDR,127.0.0.0/8,DIRECT",
