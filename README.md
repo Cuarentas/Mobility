@@ -7,7 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/Cuarentas/Mobility?style=flat-square)](../../releases)
 [![Downloads](https://img.shields.io/github/downloads/Cuarentas/Mobility/latest/total?style=flat-square)](../../releases/latest)
 
-当前版本：**v0.0.0** · 解压即用 · Xray / sing-box / Mihomo / Hysteria · 订阅测速 · 系统代理 / TUN
+解压即用 · Xray / sing-box / Mihomo / Hysteria · 订阅测速 · 系统代理 / TUN
 
 [下载最新版](../../releases/latest) · [提交问题](../../issues/new/choose) · [贡献指南](CONTRIBUTING.md)
 
@@ -51,6 +51,9 @@ Mobility 是面向 Windows 的绿色便携代理客户端。构建时自动写�
 ## 构建产物
 - 便携包：主程序 + core（xray / sing-box / mihomo / hysteria）+ 规则文件
 
+## 说明
+使用前请阅读仓库 README 中的免责声明。
+
 ## 内置组件
 
 | 文件 | 说明 |
@@ -69,7 +72,19 @@ Mobility 是面向 Windows 的绿色便携代理客户端。构建时自动写�
 2. 运行 Mobility.exe
 3. 加载订阅或导入节点 → 测速 → 启动
 
+## Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=Cuarentas/Mobility&type=Date)](https://star-history.com/#Cuarentas/Mobility&Date)
+
+## 免责声明
+
+1. 本软件仅供学习、研究与网络技术交流使用，请在符合当地法律法规的前提下使用。
+2. 使用本软件访问任何网站、服务或内容所产生的后果，由用户自行承担。
+3. 作者与贡献者不对因使用或无法使用本软件而导致的任何直接或间接损失负责。
+4. 请勿将本软件用于任何违法、侵权或破坏网络安全的行为。
+5. 继续下载、安装或使用即表示您已阅读并同意本声明。
+
 ## 构建与发布
 
-GitHub Actions 自动打包。请在增删功能时同步更新 `FEATURES.md`，构建会把它写入本 README。
+GitHub Actions 自动打包。请在增删功能时同步更新 `FEATURES.md`。
 
