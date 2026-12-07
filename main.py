@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.1"
+APP_VERSION = "0.29.2"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -941,10 +941,21 @@ def parse_clash_proxies(text: str) -> list:
                     "sni": fields.get("sni") or server,
                     "insecure": str(fields.get("skip-cert-verify")).lower() in ("true", "1")}
         elif typ == "tuic":
-            node = {"protocol": "tuic", "name": name, "address": server, "port": port_i,
-                    "uuid": fields.get("uuid") or "", "password": fields.get("password") or "",
-                    "sni": fields.get("sni") or server,
-                    "congestion_control": fields.get("congestion-controller") or fields.get("congestion_controller") or "bbr"}
+            token = fields.get("token") or ""
+            uuid = fields.get("uuid") or fields.get("user") or ""
+            password = fields.get("password") or fields.get("passwd") or ""
+            if token and not uuid:
+                password = password or token
+                uuid = uuid or token
+            node = {
+                "protocol": "tuic", "name": name, "address": server, "port": port_i,
+                "uuid": uuid, "password": password, "token": token,
+                "sni": fields.get("sni") or fields.get("servername") or server,
+                "congestion_control": fields.get("congestion-controller") or fields.get("congestion_controller") or fields.get("cc") or "bbr",
+                "udp_relay_mode": fields.get("udp-relay-mode") or fields.get("udp_relay_mode") or "native",
+                "alpn": fields.get("alpn") or "h3",
+                "allow_insecure": str(fields.get("skip-cert-verify")).lower() in ("true", "1"),
+            }
         elif typ == "masque":
             # Cloudflare MASQUE：仅 Mihomo/Clash Meta 可跑，先导入节点供选择
             node = {
@@ -1325,7 +1336,7 @@ def build_outbound(node: dict) -> dict:
             raise ValueError("VMess 节点缺少 UUID")
         if not addr:
             raise ValueError("VMess 节点缺少地址")
-        return {
+        out = {
             "tag": "proxy",
             "protocol": "vmess",
             "settings": {
@@ -1337,6 +1348,13 @@ def build_outbound(node: dict) -> dict:
             },
             "streamSettings": stream,
         }
+        try:
+            sec = (stream.get("security") or "").lower()
+        except Exception:
+            sec = ""
+        if sec != "reality":
+            out["mux"] = {"enabled": True, "concurrency": 8}
+        return out
 
     if protocol == "vless":
         uid = str(node.get("uuid") or node.get("id") or "").strip()
@@ -1560,6 +1578,7 @@ class App(ctk.CTk):
         self.xray_process = None
         self.singbox_process = None
         self.mihomo_process = None
+        self.hysteria_process = None
         self.is_running = False
         self.is_testing = False
         self.nodes: list[dict] = []
@@ -1583,11 +1602,11 @@ class App(ctk.CTk):
         self.routing_extra_ip_direct = ""
         self.routing_extra_ip_proxy = ""
         self.routing_abroad_only = False
-        self.health_check_enabled = False
+        self.health_check_enabled = True
         self.health_check_interval_min = 5
         self._health_job = None
         self._sub_refresh_fail_count = 0
-        self.notify_enabled = False
+        self.notify_enabled = True
         self.favorite_keys = []
         self.recent_keys = []
         self.proxy_core = "Xray"
@@ -1889,14 +1908,14 @@ class App(ctk.CTk):
         self.tun_check.pack(anchor="w", padx=8, pady=3)
         self.health_check = ctk.CTkCheckBox(right, text="节点健康巡检", command=self.on_health_check_option)
         self.health_check.pack(anchor="w", padx=8, pady=3)
-        if getattr(self, "health_check_enabled", False):
+        if getattr(self, "health_check_enabled", True):
             try:
                 self.health_check.select()
             except Exception:
                 pass
         self.notify_check = ctk.CTkCheckBox(right, text="重要事件通知", command=self.on_notify_option)
         self.notify_check.pack(anchor="w", padx=8, pady=3)
-        if getattr(self, "notify_enabled", False):
+        if getattr(self, "notify_enabled", True):
             try:
                 self.notify_check.select()
             except Exception:
@@ -2551,8 +2570,21 @@ class App(ctk.CTk):
         chosen = str(cmap.get(proto) or "自动").strip()
         sec = (node.get("security") or node.get("tls") or "").lower()
         net = (node.get("network") or "tcp").lower()
-        # Hysteria2 / TUIC 仅 sing-box 可出站
-        if proto in ("hysteria", "hysteria2", "hy2", "tuic"):
+        # 用户指定核心：严格遵守（含 Hysteria）
+        if chosen in ("Xray", "sing-box", "Mihomo", "Hysteria"):
+            if chosen == "Hysteria" and proto not in ("hysteria", "hysteria2", "hy2"):
+                # Hysteria 核心仅适合 Hy2，其它协议回落
+                pass
+            else:
+                return chosen
+        if proto in ("tuic",):
+            return "sing-box"
+        if proto in ("hysteria", "hysteria2", "hy2"):
+            try:
+                if find_hysteria():
+                    return "Hysteria"
+            except Exception:
+                pass
             return "sing-box"
         if proto in ("masque", "wireguard", "anytls", "wg"):
             return "Mihomo"
@@ -2560,10 +2592,8 @@ class App(ctk.CTk):
         if sec == "reality" and net in ("ws", "websocket", "httpupgrade", "http"):
             if chosen in ("自动", "", "Xray"):
                 return "sing-box"
-        if chosen in ("Xray", "sing-box", "Mihomo"):
-            return chosen
         if proto in ("wireguard",):
-            return "sing-box"
+            return "Mihomo"
         return "Xray"
 
     def on_core_change(self, value=None):
@@ -4856,6 +4886,9 @@ class App(ctk.CTk):
             "订阅状态",
             "托盘网速显示",
             "实时统计",
+            "状态：",
+            "查看当前状态",
+            "Hysteria",
         )):
             return True
         # 测速相关：需要让用户知道已开始/进度/完成
@@ -5328,7 +5361,7 @@ class App(ctk.CTk):
         try:
             self.notify_enabled = bool(self.notify_check.get())
         except Exception:
-            self.notify_enabled = False
+            self.notify_enabled = True
         try:
             self.log("重要事件通知：%s" % ("已开启" if self.notify_enabled else "已关闭"))
         except Exception:
@@ -5342,7 +5375,7 @@ class App(ctk.CTk):
         try:
             self.health_check_enabled = bool(self.health_check.get())
         except Exception:
-            self.health_check_enabled = False
+            self.health_check_enabled = True
         try:
             self.log("节点健康巡检：%s" % ("已开启" if self.health_check_enabled else "已关闭"))
         except Exception:
@@ -6334,23 +6367,32 @@ class App(ctk.CTk):
             self.log("托盘切换最快节点失败：%s" % e)
 
     def _tray_show_status(self):
+        """托盘「查看当前状态」：写入运行日志并刷新托盘标题。"""
         try:
             st = "运行中" if self.is_running else "未运行"
             node = getattr(self, "current_node", None) or {}
             name = node.get("name") or "无"
+            proto = (node.get("protocol") or "-").lower()
             lat = node.get("latency")
             lat_s = "%sms" % lat if isinstance(lat, int) and lat >= 0 else "未测速"
-            mode = getattr(self, "proxy_mode", "")
-            core = getattr(self, "proxy_core", "")
-            msg = "%s | %s | %s | %s (%s)" % (st, mode, core, name, lat_s)
-            self.log("托盘状态：" + msg)
+            mode = getattr(self, "proxy_mode", "") or "-"
+            core = getattr(self, "proxy_core", "") or "-"
+            msg = "状态：%s | 模式：%s | 核心：%s | [%s] %s (%s)" % (st, mode, core, proto, name, lat_s)
+            self.log(msg)
             try:
-                if self.tray_icon:
-                    self.tray_icon.title = "Mobility - " + msg[:80]
+                if getattr(self, "tray_icon", None) is not None:
+                    self.tray_icon.title = "Mobility %s | %s" % (st, (name or "")[:28])
+            except Exception:
+                pass
+            try:
+                self.notify("当前状态", "%s | %s" % (st, (name or "")[:40]))
             except Exception:
                 pass
         except Exception as e:
-            self.log("托盘状态失败：%s" % e)
+            try:
+                self.log("读取状态失败：%s" % e)
+            except Exception:
+                pass
 
 
     def save_settings(self):
@@ -6542,8 +6584,8 @@ class App(ctk.CTk):
             self.routing_extra_ip_direct = data.get("routing_extra_ip_direct") or ""
             self.routing_extra_ip_proxy = data.get("routing_extra_ip_proxy") or ""
             self.routing_abroad_only = bool(data.get("routing_abroad_only", False))
-            self.health_check_enabled = bool(data.get("health_check_enabled", False))
-            self.notify_enabled = bool(data.get("notify_enabled", False))
+            self.health_check_enabled = bool(data.get("health_check_enabled", True))
+            self.notify_enabled = bool(data.get("notify_enabled", True))
             try:
                 self.health_check_interval_min = max(1, int(data.get("health_check_interval_min") or 5))
             except Exception:
@@ -8664,7 +8706,7 @@ class App(ctk.CTk):
     def kill_stale_core_processes(self):
         """只结束后台由本软件拉起的核心进程，绝不按进程名全局 taskkill（会误杀 v2rayN 的 xray）。"""
         procs = []
-        for attr in ("xray_process", "singbox_process", "mihomo_process"):
+        for attr in ("xray_process", "singbox_process", "mihomo_process", "hysteria_process"):
             proc = getattr(self, attr, None)
             if proc is not None:
                 procs.append((attr, proc))
@@ -9540,6 +9582,37 @@ class App(ctk.CTk):
             raise ValueError(f"Mihomo 暂不支持协议：{proto}")
         return proxy
 
+
+    def create_hysteria_config(self, node: dict, socks_port: int, http_port: int) -> Path:
+        """Hysteria2 原生核心客户端配置。"""
+        server = node.get("address") or ""
+        port = int(node.get("port") or 443)
+        password = node.get("password") or node.get("uuid") or ""
+        sni = node.get("sni") or server
+        cfg = {
+            "server": "%s:%s" % (server, port),
+            "auth": password,
+            "tls": {
+                "sni": sni,
+                "insecure": bool(node.get("insecure")),
+            },
+            "socks5": {
+                "listen": "127.0.0.1:%s" % int(socks_port),
+            },
+            "http": {
+                "listen": "127.0.0.1:%s" % int(http_port),
+            },
+        }
+        if node.get("obfs"):
+            cfg["obfs"] = {
+                "type": node.get("obfs") or "salamander",
+                "salamander": {"password": node.get("obfs_password") or password},
+            }
+        path = Path(getattr(self, "base_dir", Path("."))) / "core" / "hysteria.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        return path
+
     def create_mihomo_config(self, node: dict, socks_port: int, http_port: int, enable_tun: bool) -> Path:
         """生成 Mihomo (Clash Meta) 配置。"""
         proxy = self.node_to_mihomo_proxy(node)
@@ -10090,7 +10163,7 @@ class App(ctk.CTk):
 
     def _kill_cores_keep_proxy(self):
         """只停核心进程，不还原系统代理（用于无缝切节点）。"""
-        for attr in ("xray_process", "singbox_process", "mihomo_process"):
+        for attr in ("xray_process", "singbox_process", "mihomo_process", "hysteria_process"):
             proc = getattr(self, attr, None)
             if not proc:
                 continue
@@ -10710,6 +10783,72 @@ class App(ctk.CTk):
 
         socks_port, http_port = self.get_ports()
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+
+        # ========== Hysteria 原生核心（第四核心） ==========
+        if core_name.lower().startswith("hysteria"):
+            hy = find_hysteria()
+            if not hy:
+                self.log("未找到 hysteria.exe，回退 sing-box")
+                core_name = "sing-box"
+                self.proxy_core = core_name
+            else:
+                try:
+                    socks_port = int(getattr(self, "socks_port", None) or 10808)
+                    http_port = int(getattr(self, "http_port", None) or (socks_port + 1))
+                except Exception:
+                    socks_port, http_port = 10808, 10809
+                try:
+                    cfg_path = self.create_hysteria_config(node, socks_port, http_port)
+                    self.log("Hysteria 配置已生成")
+                except Exception as e:
+                    self.log("生成 Hysteria 配置失败：%s" % e)
+                    self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
+                    return
+                flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+                try:
+                    self.hysteria_process = subprocess.Popen(
+                        [hy, "-c", str(cfg_path)],
+                        cwd=str(Path(hy).parent),
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=flags,
+                    )
+                    time.sleep(0.6)
+                    if self.hysteria_process.poll() is not None:
+                        self.log("Hysteria 启动失败")
+                        try:
+                            self.diagnose_start_failure("Hysteria", "process exit")
+                        except Exception:
+                            pass
+                        self.hysteria_process = None
+                        self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
+                        return
+                    self.is_running = True
+                    self._run_started_at = time.time()
+                    try:
+                        self.set_system_proxy(socks_port, http_port)
+                    except Exception as e:
+                        self.log("设置系统代理失败：%s" % e)
+                    self.log("代理已启动（Hysteria）")
+                    try:
+                        self.notify("代理已启动", "Hysteria")
+                    except Exception:
+                        pass
+                    try:
+                        self.after(0, lambda: self.refresh_version_label("Hysteria"))
+                    except Exception:
+                        pass
+                    self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
+                    try:
+                        self.after(0, self._update_start_btn_state)
+                    except Exception:
+                        pass
+                    return
+                except Exception as e:
+                    self.log("启动 Hysteria 失败：%s" % e)
+                    self.hysteria_process = None
+                    self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
+                    return
 
         # ========== sing-box 核心：独立完整配置 ==========
         if core_name.lower().startswith("sing"):
