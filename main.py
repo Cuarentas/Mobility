@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.4"
+APP_VERSION = "0.29.5"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1426,7 +1426,11 @@ def build_outbound(node: dict) -> dict:
             sec = (stream.get("security") or "").lower()
         except Exception:
             sec = ""
-        if sec != "reality":
+        try:
+            net = (stream.get("network") or "tcp").lower()
+        except Exception:
+            net = "tcp"
+        if sec != "reality" and net in ("tcp", "raw", ""):
             out["mux"] = {"enabled": True, "concurrency": 8}
         return out
 
@@ -1477,7 +1481,7 @@ def build_outbound(node: dict) -> dict:
                 elif isinstance(alpn, list):
                     tls["alpn"] = list(alpn)
             elif network in ("ws", "httpupgrade"):
-                tls["alpn"] = ["http/1.1", "h2"]
+                tls["alpn"] = ["http/1.1"]
             stream["tlsSettings"] = tls
         elif security == "reality":
             if network in ("ws", "websocket", "httpupgrade", "http"):
@@ -1540,17 +1544,21 @@ def build_outbound(node: dict) -> dict:
             port_i = int(node.get("port") or 443)
         except Exception:
             port_i = 443
+        settings = {
+            "vnext": [{
+                "address": str(node.get("address") or "").strip(),
+                "port": port_i,
+                "users": [user],
+            }],
+        }
+        # xudp 仅在非 WS 时启用，避免部分 CDN/WS 节点异常
+        net = (stream.get("network") or "tcp").lower()
+        if net not in ("ws", "websocket", "httpupgrade"):
+            settings["packetEncoding"] = "xudp"
         return {
             "tag": "proxy",
             "protocol": "vless",
-            "settings": {
-                "vnext": [{
-                    "address": str(node.get("address") or "").strip(),
-                    "port": port_i,
-                    "users": [user],
-                }],
-                "packetEncoding": "xudp",
-            },
+            "settings": settings,
             "streamSettings": stream,
         }
 
@@ -2140,26 +2148,43 @@ class App(ctk.CTk):
         self.log_filter_entry.bind("<KeyRelease>", lambda e: self.apply_log_filter())
         ctk.CTkButton(log_tools, text="复制", width=48, height=26, command=self.copy_log).pack(side="left", padx=2)
         ctk.CTkButton(log_tools, text="清空", width=48, height=26, fg_color="#DC2626", command=self.clear_log).pack(side="left", padx=2)
-        self.log_box = ctk.CTkTextbox(log_frame, height=130, font=("Consolas", 11))
-        self.log_box.pack(fill="x", expand=False, pady=4)
+        self.log_box = ctk.CTkTextbox(log_frame, height=180, font=("Consolas", 11))
+        self.log_box.pack(fill="both", expand=True, pady=4)
         self._log_lines = []
         self._log_autoscroll = True
         try:
             self._setup_log_tags()
         except Exception:
             pass
-        # 底部日志固定高度；中部节点列表占满剩余空间
+        # 节点区 + 日志区使用可拖动分割条，日志高度用户可调
         try:
+            import tkinter as tk
             mid.pack_forget()
             log_frame.pack_forget()
             stats.pack_forget()
             bar.pack_forget()
             bar.pack(fill="x", pady=(0, 4))
             stats.pack(fill="x", pady=(2, 6))
-            log_frame.pack(side="bottom", fill="x", expand=False, pady=(6, 0))
-            mid.pack(fill="both", expand=True, pady=4)
+            self.content_pane = tk.PanedWindow(
+                body, orient="vertical", sashwidth=6, sashrelief="raised", bg="#94A3B8"
+            )
+            self.content_pane.pack(fill="both", expand=True, pady=4)
+            mid_wrap = tk.Frame(self.content_pane)
+            log_wrap = tk.Frame(self.content_pane)
+            mid.pack(in_=mid_wrap, fill="both", expand=True)
+            log_frame.pack(in_=log_wrap, fill="both", expand=True)
+            self.content_pane.add(mid_wrap, stretch="always", minsize=160)
+            self.content_pane.add(log_wrap, stretch="always", minsize=100)
+            try:
+                self.content_pane.sash_place(0, 0, 400)
+            except Exception:
+                pass
         except Exception:
-            pass
+            try:
+                log_frame.pack(side="bottom", fill="both", expand=True, pady=(6, 0))
+                mid.pack(fill="both", expand=True, pady=4)
+            except Exception:
+                pass
         self.log("Mobility 已启动")
         try:
             # 强制刷新右侧栏，减轻首次绘制发虚
