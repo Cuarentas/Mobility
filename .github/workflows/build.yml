@@ -299,38 +299,37 @@ jobs:
           if (Test-Path "FEATURES.md") {
             $feat = Get-Content "FEATURES.md" -Raw -Encoding UTF8
           } else {
-            $feat = "# Mobility`n便携代理客户端"
+            $feat = "便携代理客户端"
           }
-          $readme = @"
-# Mobility
-
-**当前版本：v$ver**
-
-Windows 便携代理客户端（CustomTkinter + 多核心）。
-
-## 下载
-
-请到 [Releases](../../releases) 下载最新构建包，解压即用。
-
-## 功能说明
-
-$feat
-
-## 使用说明
-
-1. 解压后运行主程序（无需安装 Python 环境）
-2. 导入订阅或节点，测速后启动代理
-3. 核心文件位于 `core` 目录，可在「更新核心」中检查/更新
-
-## 构建
-
-本仓库通过 GitHub Actions 自动打包。`FEATURES.md` 会在每次构建时同步进 README，请在增删功能时同步更新 `FEATURES.md`。
-
-"@
+          $lines = @(
+            "# Mobility",
+            "",
+            "**当前版本：v$ver**",
+            "",
+            "Windows 便携代理客户端（CustomTkinter + 多核心）。",
+            "",
+            "## 下载",
+            "",
+            "请到 [Releases](../../releases) 下载最新构建包，解压即用。",
+            "",
+            "## 功能说明",
+            "",
+            $feat.TrimEnd(),
+            "",
+            "## 使用说明",
+            "",
+            "1. 解压后运行主程序（无需安装 Python 环境）",
+            "2. 导入订阅或节点，测速后启动代理",
+            "3. 核心文件位于 core 目录，可在「更新核心」中检查/更新",
+            "",
+            "## 构建",
+            "",
+            "本仓库通过 GitHub Actions 自动打包。FEATURES.md 会在每次构建时同步进 README，请在增删功能时同步更新 FEATURES.md。"
+          )
+          $readme = ($lines -join "`n") + "`n"
           $utf8NoBom = New-Object System.Text.UTF8Encoding $false
           [System.IO.File]::WriteAllText("$pwd\README.md", $readme, $utf8NoBom)
           Write-Host "README.md generated for v$ver"
-
 
       - name: Package final zip (含 Xray-core 与 geo 数据)
         shell: pwsh
