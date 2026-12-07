@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.9"
+APP_VERSION = "0.30.0"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2194,28 +2194,39 @@ class App(ctk.CTk):
 
 
         try:
-            self.status_bar = ctk.CTkFrame(self, fg_color=("gray85", "gray20"), height=36, corner_radius=0)
-            self.status_bar.pack(side="bottom", fill="x")
-            self.status_bar.pack_propagate(False)
+            self.status_bar = ctk.CTkFrame(self, fg_color=("#E5E7EB", "#374151"), height=34, corner_radius=0)
             left_s = ctk.CTkFrame(self.status_bar, fg_color="transparent")
-            left_s.pack(side="left", padx=8)
+            left_s.pack(side="left", padx=8, pady=4)
             self.status_inbound_label = ctk.CTkLabel(left_s, text="本地: socks/http --", font=("Microsoft YaHei UI", 11))
             self.status_inbound_label.pack(side="left", padx=(0, 10))
             self.status_sysproxy_label = ctk.CTkLabel(left_s, text="系统代理: --", font=("Microsoft YaHei UI", 11))
             self.status_sysproxy_label.pack(side="left", padx=(0, 10))
             ctk.CTkButton(left_s, text="清除系统代理", width=90, height=24, command=self.clear_system_proxy_manual).pack(side="left", padx=(0, 8))
             mid_s = ctk.CTkFrame(self.status_bar, fg_color="transparent")
-            mid_s.pack(side="left", padx=8)
+            mid_s.pack(side="left", padx=8, pady=4)
             self.status_route_label = ctk.CTkLabel(mid_s, text="路由: 规则", font=("Microsoft YaHei UI", 11))
             self.status_route_label.pack(side="left")
             right_s = ctk.CTkFrame(self.status_bar, fg_color="transparent")
-            right_s.pack(side="right", padx=8)
-            self.status_node_label = ctk.CTkLabel(right_s, text="节点: 无", font=("Microsoft YaHei UI", 11), width=220, anchor="e")
+            right_s.pack(side="right", padx=8, pady=4)
+            self.status_node_label = ctk.CTkLabel(right_s, text="节点: 无", font=("Microsoft YaHei UI", 11), anchor="e")
             self.status_node_label.pack(side="left", padx=(0, 10))
             self.status_speed_label = ctk.CTkLabel(right_s, text="↑0 B/s  ↓0 B/s", font=("Consolas", 11))
             self.status_speed_label.pack(side="left")
-        except Exception:
-            pass
+            # 关键：先底栏再 body，保证状态栏始终可见
+            try:
+                body.pack_forget()
+            except Exception:
+                pass
+            self.status_bar.pack(side="bottom", fill="x")
+            try:
+                body.pack(fill="both", expand=True, padx=12, pady=8)
+            except Exception:
+                pass
+        except Exception as e:
+            try:
+                self.log("状态栏创建失败：%s" % e)
+            except Exception:
+                pass
 
         self.log("Mobility 已启动")
         try:
@@ -10578,15 +10589,19 @@ class App(ctk.CTk):
             self._restarting = True
             old_core = getattr(self, "proxy_core", "") or ""
             try:
-                self.stop_proxy()
+                self.stop_proxy(restore_sysproxy=False)
             except Exception as e:
                 try:
                     self.log("停止旧代理：%s" % e)
                 except Exception:
                     pass
+            try:
+                self._halt_actions = False
+            except Exception:
+                pass
             # 短等待释放端口，避免 bind 失败
             try:
-                time.sleep(0.35)
+                time.sleep(0.45)
             except Exception:
                 pass
             node = self.get_selected_node()
@@ -11796,7 +11811,7 @@ class App(ctk.CTk):
 
         self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
 
-    def stop_proxy(self):
+    def stop_proxy(self, restore_sysproxy: bool = True):
         # 停止时中止测速/探测/自动切换等一切后台动作
         try:
             self._halt_actions = True
@@ -11822,12 +11837,28 @@ class App(ctk.CTk):
             pass
         # 停止时务必还原系统代理，避免影响 v2rayN 等
         try:
-            self.restore_network_environment(kill_cores=True)
+            if restore_sysproxy:
+                self.restore_network_environment(kill_cores=True)
+            else:
+                # 热切换：只杀核心、不还原系统代理，避免断网窗口
+                try:
+                    if getattr(self, "xray_process", None):
+                        self.xray_process.kill()
+                except Exception:
+                    pass
+                self.xray_process = None
+                for stopper in (getattr(self, "stop_singbox", None), getattr(self, "stop_mihomo", None), getattr(self, "stop_hysteria", None)):
+                    if stopper:
+                        try:
+                            stopper()
+                        except Exception:
+                            pass
         except Exception:
-            try:
-                self.set_system_proxy(False)
-            except Exception:
-                pass
+            if restore_sysproxy:
+                try:
+                    self.set_system_proxy(False)
+                except Exception:
+                    pass
         self.is_running = False
         try:
             self.after(0, lambda: self._update_start_btn_state(False))
@@ -11849,7 +11880,7 @@ class App(ctk.CTk):
         except Exception:
             pass
         self._stats_api_probed = False
-        self.log("代理已停止，系统代理已还原")
+        self.log("代理已停止，系统代理已还原" if restore_sysproxy else "代理核心已停止（保持系统代理，热切换中）")
         try:
             self._tray_notify("Mobility", "代理已断开")
         except Exception:
