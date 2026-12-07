@@ -141,85 +141,124 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller
+          python -m pip install -U pip wheel
+          pip install -r requirements.txt pyinstaller
           python -m PyInstaller --version
+
+      - name: Cache core binaries
+        id: cache-core
+        uses: actions/cache@v4
+        with:
+          path: core-cache
+          # 固定前缀命中缓存；需要强制更新核心时改 v2 / 清 cache
+          key: core-win64-${{ runner.os }}-v1
+          restore-keys: |
+            core-win64-${{ runner.os }}-
 
       - name: Download Xray-core and geo data
         shell: pwsh
         run: |
-          Write-Host "开始下载 Xray-core（curl 直链）..."
-          # windows-latest 自带 curl.exe，能正确跟随 GitHub 跳转
-          $xrayUrl = "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-windows-64.zip"
-          & curl.exe -L --fail --retry 3 --retry-delay 2 -A "Mozilla/5.0" -o "xray.zip" $xrayUrl
-          if (-not (Test-Path "xray.zip")) { throw "xray.zip download failed" }
-
-          if (Test-Path "core") { Remove-Item -Recurse -Force "core" }
+          $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Path "core" -Force | Out-Null
-          Expand-Archive -Path "xray.zip" -DestinationPath "core" -Force
-          if (-not (Test-Path "core\xray.exe")) { throw "xray.exe not found after extract" }
-          Write-Host "Xray-core 准备就绪"
+          New-Item -ItemType Directory -Path "core-cache" -Force | Out-Null
 
-          Write-Host "下载 geoip.dat / geosite.dat..."
-          & curl.exe -L --fail --retry 3 -A "Mozilla/5.0" -o "core\geoip.dat" "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat"
-          & curl.exe -L --fail --retry 3 -A "Mozilla/5.0" -o "core\geosite.dat" "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat"
-          if (-not (Test-Path "core\geoip.dat")) { throw "geoip.dat download failed" }
-          if (-not (Test-Path "core\geosite.dat")) { throw "geosite.dat download failed" }
-          Write-Host "geo 数据文件准备就绪"
+          function Get-CachedOrDownload($name, $url, $dest) {
+            $cached = Join-Path "core-cache" $name
+            if (Test-Path $cached) {
+              Copy-Item $cached $dest -Force
+              Write-Host "cache hit: $name"
+              return
+            }
+            Write-Host "download: $name"
+            & curl.exe -L --fail --retry 2 --retry-delay 1 -A "Mozilla/5.0" -o $dest $url
+            if (-not (Test-Path $dest)) { throw "download failed: $name" }
+            Copy-Item $dest $cached -Force
+          }
 
-          Write-Host "下载并内置 wintun.dll（TUN 模式）..."
-          & curl.exe -L --fail --retry 3 -A "Mozilla/5.0" -o "wintun.zip" "https://www.wintun.net/builds/wintun-0.14.1.zip"
-          if (-not (Test-Path "wintun.zip")) { throw "wintun.zip download failed" }
+          # 并行拉直链资源
+          $jobs = @()
+          $jobs += Start-Job -ScriptBlock {
+            Set-Location $using:PWD
+            New-Item -ItemType Directory -Path "core-cache" -Force | Out-Null
+            if (-not (Test-Path "core-cache\xray.zip")) {
+              & curl.exe -L --fail --retry 2 -A "Mozilla/5.0" -o "core-cache\xray.zip" "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-windows-64.zip"
+            }
+          }
+          $jobs += Start-Job -ScriptBlock {
+            Set-Location $using:PWD
+            New-Item -ItemType Directory -Path "core-cache" -Force | Out-Null
+            if (-not (Test-Path "core-cache\geoip.dat")) {
+              & curl.exe -L --fail --retry 2 -A "Mozilla/5.0" -o "core-cache\geoip.dat" "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat"
+            }
+          }
+          $jobs += Start-Job -ScriptBlock {
+            Set-Location $using:PWD
+            New-Item -ItemType Directory -Path "core-cache" -Force | Out-Null
+            if (-not (Test-Path "core-cache\geosite.dat")) {
+              & curl.exe -L --fail --retry 2 -A "Mozilla/5.0" -o "core-cache\geosite.dat" "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat"
+            }
+          }
+          $jobs += Start-Job -ScriptBlock {
+            Set-Location $using:PWD
+            New-Item -ItemType Directory -Path "core-cache" -Force | Out-Null
+            if (-not (Test-Path "core-cache\wintun.zip")) {
+              & curl.exe -L --fail --retry 2 -A "Mozilla/5.0" -o "core-cache\wintun.zip" "https://www.wintun.net/builds/wintun-0.14.1.zip"
+            }
+          }
+          $jobs | Wait-Job | Out-Null
+          $jobs | Receive-Job
+          $jobs | Remove-Job -Force
+
+          if (-not (Test-Path "core-cache\xray.zip")) { throw "xray.zip missing" }
+          Expand-Archive -Path "core-cache\xray.zip" -DestinationPath "core" -Force
+          if (-not (Test-Path "core\xray.exe")) { throw "xray.exe not found" }
+          Copy-Item "core-cache\geoip.dat" "core\geoip.dat" -Force
+          Copy-Item "core-cache\geosite.dat" "core\geosite.dat" -Force
+
           if (Test-Path "wintun_extract") { Remove-Item -Recurse -Force "wintun_extract" }
-          Expand-Archive -Path "wintun.zip" -DestinationPath "wintun_extract" -Force
+          Expand-Archive -Path "core-cache\wintun.zip" -DestinationPath "wintun_extract" -Force
           $dll = Get-ChildItem -Path "wintun_extract" -Recurse -Filter "wintun.dll" | Where-Object { $_.FullName -match "amd64" } | Select-Object -First 1
           if (-not $dll) { $dll = Get-ChildItem -Path "wintun_extract" -Recurse -Filter "wintun.dll" | Select-Object -First 1 }
-          if (-not $dll) { throw "wintun.dll not found in zip" }
+          if (-not $dll) { throw "wintun.dll not found" }
           Copy-Item $dll.FullName "core\wintun.dll" -Force
-          Write-Host "wintun.dll 已内置到 core/"
 
-          Write-Host "下载并内置 sing-box（TUN）..."
-          # 官方资源名含版本号，如 sing-box-1.14.4-windows-amd64.zip，需用 API 解析
-          $api = "https://api.github.com/repos/SagerNet/sing-box/releases/latest"
-          $rel = Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "Mobility-Build" }
-          $asset = $rel.assets | Where-Object { $_.name -match "windows-amd64\.zip$" -and $_.name -notmatch "cgo" } | Select-Object -First 1
-          if (-not $asset) { $asset = $rel.assets | Where-Object { $_.name -match "windows-amd64" } | Select-Object -First 1 }
-          if (-not $asset) { throw "sing-box windows-amd64 asset not found in latest release" }
-          Write-Host "sing-box asset: $($asset.name)"
-          & curl.exe -L --fail --retry 3 -A "Mozilla/5.0" -o "singbox.zip" $asset.browser_download_url
-          if (-not (Test-Path "singbox.zip")) { throw "singbox.zip download failed" }
-          if (Test-Path "singbox_extract") { Remove-Item -Recurse -Force "singbox_extract" }
-          Expand-Archive -Path "singbox.zip" -DestinationPath "singbox_extract" -Force
-          $sb = Get-ChildItem -Path "singbox_extract" -Recurse -Filter "sing-box.exe" | Select-Object -First 1
-          if (-not $sb) { throw "sing-box.exe not found after extract" }
-          Copy-Item $sb.FullName "core\sing-box.exe" -Force
-          
-          Write-Host "下载并内置 Mihomo ..."
-          $mapi = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
-          $mrel = Invoke-RestMethod -Uri $mapi -Headers @{ "User-Agent" = "Mobility-Build" }
-          $masset = $mrel.assets | Where-Object { $_.name -match '^mihomo-windows-amd64-v[\d.]+\.zip$' } | Select-Object -First 1
-          if (-not $masset) { $masset = $mrel.assets | Where-Object { $_.name -match 'windows-amd64' -and $_.name -like '*.zip' -and $_.name -notmatch 'compatible' } | Select-Object -First 1 }
-          if (-not $masset) { throw "mihomo windows-amd64 asset not found" }
-          Write-Host "mihomo asset: $($masset.name)"
-          & curl.exe -L --fail --retry 3 -A "Mozilla/5.0" -o "mihomo.zip" $masset.browser_download_url
-          if (-not (Test-Path "mihomo.zip")) { throw "mihomo.zip download failed" }
-          if (Test-Path "mihomo_extract") { Remove-Item -Recurse -Force "mihomo_extract" }
-          Expand-Archive -Path "mihomo.zip" -DestinationPath "mihomo_extract" -Force
-          $mh = Get-ChildItem -Path "mihomo_extract" -Recurse -Filter "*.exe" | Where-Object { $_.Name -match 'mihomo' } | Select-Object -First 1
-          if (-not $mh) { $mh = Get-ChildItem -Path "mihomo_extract" -Recurse -Filter "*.exe" | Select-Object -First 1 }
-          if (-not $mh) { throw "mihomo.exe not found after extract" }
-          Copy-Item $mh.FullName "core\mihomo.exe" -Force
-          Write-Host "mihomo.exe 已内置到 core/ ($($mh.Length) bytes)"
+          # sing-box / mihomo：版本变动频繁，单独解析 API；结果也进缓存
+          if (-not (Test-Path "core-cache\sing-box.exe")) {
+            $api = "https://api.github.com/repos/SagerNet/sing-box/releases/latest"
+            $rel = Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "Mobility-Build" }
+            $asset = $rel.assets | Where-Object { $_.name -match "windows-amd64\.zip$" -and $_.name -notmatch "cgo" } | Select-Object -First 1
+            if (-not $asset) { $asset = $rel.assets | Where-Object { $_.name -match "windows-amd64" } | Select-Object -First 1 }
+            if (-not $asset) { throw "sing-box asset not found" }
+            & curl.exe -L --fail --retry 2 -A "Mozilla/5.0" -o "core-cache\singbox.zip" $asset.browser_download_url
+            if (Test-Path "singbox_extract") { Remove-Item -Recurse -Force "singbox_extract" }
+            Expand-Archive -Path "core-cache\singbox.zip" -DestinationPath "singbox_extract" -Force
+            $sb = Get-ChildItem -Path "singbox_extract" -Recurse -Filter "sing-box.exe" | Select-Object -First 1
+            if (-not $sb) { throw "sing-box.exe not found" }
+            Copy-Item $sb.FullName "core-cache\sing-box.exe" -Force
+          }
+          Copy-Item "core-cache\sing-box.exe" "core\sing-box.exe" -Force
 
-          Write-Host "sing-box.exe 已内置到 core/ ($($sb.Length) bytes)"
-          Write-Host "======== 核心版本汇总（GitHub latest）========"
-          try { & ".\core\xray.exe" version 2>&1 | Select-Object -First 2 | ForEach-Object { Write-Host "Xray: $_" } } catch { Write-Host "Xray version check failed" }
-          try { & ".\core\sing-box.exe" version 2>&1 | Select-Object -First 2 | ForEach-Object { Write-Host "sing-box: $_" } } catch { Write-Host "sing-box version check failed" }
-          try { & ".\core\mihomo.exe" -v 2>&1 | Select-Object -First 2 | ForEach-Object { Write-Host "Mihomo: $_" } } catch { Write-Host "Mihomo version check failed" }
+          if (-not (Test-Path "core-cache\mihomo.exe")) {
+            $mapi = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
+            $mrel = Invoke-RestMethod -Uri $mapi -Headers @{ "User-Agent" = "Mobility-Build" }
+            $masset = $mrel.assets | Where-Object { $_.name -match '^mihomo-windows-amd64-v[\d.]+\.zip$' } | Select-Object -First 1
+            if (-not $masset) { $masset = $mrel.assets | Where-Object { $_.name -match 'windows-amd64' -and $_.name -like '*.zip' -and $_.name -notmatch 'compatible' } | Select-Object -First 1 }
+            if (-not $masset) { throw "mihomo asset not found" }
+            & curl.exe -L --fail --retry 2 -A "Mozilla/5.0" -o "core-cache\mihomo.zip" $masset.browser_download_url
+            if (Test-Path "mihomo_extract") { Remove-Item -Recurse -Force "mihomo_extract" }
+            Expand-Archive -Path "core-cache\mihomo.zip" -DestinationPath "mihomo_extract" -Force
+            $mh = Get-ChildItem -Path "mihomo_extract" -Recurse -Filter "*.exe" | Where-Object { $_.Name -match 'mihomo' } | Select-Object -First 1
+            if (-not $mh) { $mh = Get-ChildItem -Path "mihomo_extract" -Recurse -Filter "*.exe" | Select-Object -First 1 }
+            if (-not $mh) { throw "mihomo.exe not found" }
+            Copy-Item $mh.FullName "core-cache\mihomo.exe" -Force
+          }
+          Copy-Item "core-cache\mihomo.exe" "core\mihomo.exe" -Force
+
+          Write-Host "======== core ready ========"
           Get-ChildItem core | ForEach-Object { Write-Host $_.Name $_.Length }
 
       - name: Sync APP_VERSION with release tag
+
         shell: pwsh
         run: |
           $ver = "${{ env.VERSION }}"
@@ -235,7 +274,7 @@ jobs:
       - name: Build with PyInstaller (onedir)
         shell: cmd
         run: |
-          python -m PyInstaller --noconfirm --onedir --windowed --name Mobility --icon icons\mobility.ico --hidden-import=pystray --collect-all pystray --hidden-import=keyboard --collect-all keyboard --hidden-import=pyzbar --collect-all pyzbar --hidden-import=cv2 --hidden-import=qrcode --collect-all qrcode --add-data "icons;icons" main.py
+          python -m PyInstaller --noconfirm --clean --log-level WARN --onedir --windowed --name Mobility --icon icons\mobility.ico --hidden-import=pystray --collect-all pystray --hidden-import=keyboard --collect-all keyboard --hidden-import=pyzbar --collect-all pyzbar --hidden-import=cv2 --hidden-import=qrcode --collect-all qrcode --add-data "icons;icons" main.py
 
       - name: Package final zip (含 Xray-core 与 geo 数据)
         shell: pwsh
@@ -278,7 +317,9 @@ jobs:
 
           $zipPath = "dist\Mobility.zip"
           if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-          Compress-Archive -Path "$distDir\*" -DestinationPath $zipPath -Force
+          # .NET ZipFile 通常比 Compress-Archive 更快
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path $distDir), (Join-Path (Resolve-Path "dist") "Mobility.zip"))
           $zipInfo = Get-Item $zipPath
           Write-Host "打包完成: $($zipInfo.Name)  大小: $([math]::Round($zipInfo.Length / 1MB, 2)) MB"
 
