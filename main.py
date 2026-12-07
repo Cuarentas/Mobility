@@ -14,7 +14,8 @@ import shutil
 import requests
 from pathlib import Path
 from threading import Thread
-import threading, Lock
+from threading import Lock
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 try:
@@ -72,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.3"
+APP_VERSION = "0.29.4"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -667,6 +668,45 @@ def parse_ss(link: str) -> dict | None:
 
 
 
+
+def parse_socks(link: str) -> dict | None:
+    """解析 socks:// / socks5:// / socks4:// 链接。"""
+    try:
+        from urllib.parse import urlparse, unquote, parse_qs
+        raw = (link or "").strip()
+        if not raw:
+            return None
+        low = raw.lower()
+        version = "5"
+        if low.startswith("socks4://"):
+            version = "4"
+        elif low.startswith("socks5://") or low.startswith("socks://"):
+            version = "5"
+        else:
+            return None
+        u = urlparse(raw)
+        host = u.hostname
+        if not host:
+            return None
+        port = int(u.port or 1080)
+        user = unquote(u.username or "")
+        password = unquote(u.password or "")
+        q = {k: (v[0] if v else "") for k, v in parse_qs(u.query).items()}
+        name = unquote(u.fragment) if u.fragment else ("%s:%s" % (host, port))
+        return {
+            "protocol": "socks",
+            "name": name or host,
+            "address": host,
+            "port": port,
+            "user": user or q.get("user") or q.get("username") or "",
+            "password": password or q.get("pass") or q.get("password") or "",
+            "version": version,
+            "udp": str(q.get("udp", "true")).lower() not in ("0", "false", "no"),
+        }
+    except Exception:
+        return None
+
+
 def parse_hysteria2(link: str) -> dict | None:
     """解析 hysteria2:// 或 hy2:// 链接。"""
     try:
@@ -768,6 +808,8 @@ def parse_link(link: str) -> dict | None:
         return parse_trojan(link)
     if link.startswith("ss://"):
         return parse_ss(link)
+    if link.startswith("socks://") or link.startswith("socks5://") or link.startswith("socks4://"):
+        return parse_socks(link)
     if link.startswith("hysteria2://") or link.startswith("hy2://"):
         return parse_hysteria2(link)
     if link.startswith("tuic://"):
@@ -793,10 +835,10 @@ def parse_subscription_content(content: str) -> list[dict]:
         line = line.strip()
         if not line:
             continue
-        if not line.startswith(("vmess://", "vless://", "trojan://", "ss://", "hysteria2://", "hy2://", "tuic://", "anytls://", "wg://", "wireguard://")):
+        if not line.startswith(("vmess://", "vless://", "trojan://", "ss://", "socks://", "socks5://", "socks4://", "hysteria2://", "hy2://", "tuic://", "anytls://", "wg://", "wireguard://")):
             try:
                 inner = b64_decode(line).strip()
-                if inner.startswith(("vmess://", "vless://", "trojan://", "ss://", "hysteria2://", "hy2://", "tuic://", "anytls://", "wg://", "wireguard://")):
+                if inner.startswith(("vmess://", "vless://", "trojan://", "ss://", "socks://", "socks5://", "socks4://", "hysteria2://", "hy2://", "tuic://", "anytls://", "wg://", "wireguard://")):
                     line = inner
             except Exception:
                 continue
@@ -956,6 +998,17 @@ def parse_clash_proxies(text: str) -> list:
             node = {"protocol": "shadowsocks", "name": name, "address": server, "port": port_i,
                     "method": fields.get("cipher") or fields.get("method") or "aes-256-gcm",
                     "password": fields.get("password") or ""}
+        elif typ in ("socks", "socks5", "socks4"):
+            node = {
+                "protocol": "socks",
+                "name": name,
+                "address": server,
+                "port": port_i,
+                "user": fields.get("username") or fields.get("user") or "",
+                "password": fields.get("password") or fields.get("pass") or "",
+                "version": "4" if typ == "socks4" else "5",
+                "udp": str(fields.get("udp", True)).lower() not in ("false", "0", "no"),
+            }
         elif typ in ("hysteria2", "hy2"):
             node = {"protocol": "hysteria2", "name": name, "address": server, "port": port_i,
                     "password": fields.get("password") or fields.get("auth") or "",
@@ -1537,6 +1590,24 @@ def build_outbound(node: dict) -> dict:
                     "port": node["port"],
                     "method": node.get("method") or "aes-256-gcm",
                     "password": node["password"],
+                }]
+            },
+        }
+
+    if protocol in ("socks", "socks5", "socks4"):
+        users = []
+        user = str(node.get("user") or node.get("username") or "").strip()
+        password = str(node.get("password") or "").strip()
+        if user:
+            users.append({"user": user, "pass": password})
+        return {
+            "tag": "proxy",
+            "protocol": "socks",
+            "settings": {
+                "servers": [{
+                    "address": node.get("address") or "",
+                    "port": int(node.get("port") or 1080),
+                    "users": users,
                 }]
             },
         }
@@ -9505,6 +9576,21 @@ class App(ctk.CTk):
             "server_port": port,
         }
 
+        if proto in ("socks", "socks5", "socks4"):
+            outbound = {
+                "type": "socks",
+                "tag": "proxy",
+                "server": server,
+                "server_port": port,
+                "version": "4" if proto == "socks4" or str(node.get("version")) == "4" else "5",
+            }
+            user = str(node.get("user") or node.get("username") or "").strip()
+            password = str(node.get("password") or "").strip()
+            if user:
+                outbound["username"] = user
+                outbound["password"] = password
+            return outbound
+
         if proto in ("hysteria2", "hy2"):
             outbound = {
                 "type": "hysteria2",
@@ -9678,6 +9764,14 @@ class App(ctk.CTk):
             proxy["type"] = "ss"
             proxy["cipher"] = node.get("method") or "aes-256-gcm"
             proxy["password"] = node.get("password") or ""
+        elif proto in ("socks", "socks5", "socks4"):
+            proxy["type"] = "socks5" if proto != "socks4" and str(node.get("version")) != "4" else "socks4"
+            user = str(node.get("user") or node.get("username") or "").strip()
+            if user:
+                proxy["username"] = user
+                proxy["password"] = str(node.get("password") or "")
+            if node.get("udp") is not None:
+                proxy["udp"] = bool(node.get("udp"))
         elif proto in ("hysteria2", "hy2"):
             proxy["type"] = "hysteria2"
             proxy["password"] = node.get("password") or ""
