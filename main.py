@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.28.2"
+APP_VERSION = "0.29.0"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1587,6 +1587,7 @@ class App(ctk.CTk):
         self.health_check_interval_min = 5
         self._health_job = None
         self._sub_refresh_fail_count = 0
+        self.notify_enabled = False
         self.favorite_keys = []
         self.recent_keys = []
         self.proxy_core = "Xray"
@@ -1844,7 +1845,7 @@ class App(ctk.CTk):
 
         search_row = ctk.CTkFrame(left, fg_color="transparent")
         search_row.pack(fill="x", padx=8, pady=6)
-        self.filter_entry = ctk.CTkEntry(search_row, height=28, placeholder_text="搜索节点名称/地址/协议")
+        self.filter_entry = ctk.CTkEntry(search_row, height=28, placeholder_text="搜索名称/地址/协议/备注/标签")
         self.filter_entry.pack(side="left", fill="x", expand=True)
         self.filter_entry.bind("<KeyRelease>", lambda e: self.apply_node_filter())
         self.filter_clear_btn = ctk.CTkButton(search_row, text="清除", width=56, height=28, command=self.clear_node_filter)
@@ -1891,6 +1892,13 @@ class App(ctk.CTk):
         if getattr(self, "health_check_enabled", False):
             try:
                 self.health_check.select()
+            except Exception:
+                pass
+        self.notify_check = ctk.CTkCheckBox(right, text="重要事件通知", command=self.on_notify_option)
+        self.notify_check.pack(anchor="w", padx=8, pady=3)
+        if getattr(self, "notify_enabled", False):
+            try:
+                self.notify_check.select()
             except Exception:
                 pass
         # TUN/路由 详细设置见下方按钮区，避免重复入口
@@ -2921,6 +2929,7 @@ class App(ctk.CTk):
                 ("重命名分组", self.rename_node_group_dialog),
                 ("选择最快节点", self.select_best),
                 ("复制当前节点", self.copy_selected_node),
+                ("备注与标签", self.edit_node_note_dialog),
                 ("删除当前节点", self.delete_selected_node),
                 ("连通性测试", self.connectivity_test_thread),
                 ("立即健康巡检", self.health_check_once_thread),
@@ -3596,6 +3605,232 @@ class App(ctk.CTk):
         except Exception as e:
             self.log(f"拉取规则集失败：{e}")
 
+
+    def preview_route_decision(self, host: str) -> str:
+        """根据当前分流规则粗判 host/IP 走向（直连/代理/拦截）。"""
+        host = (host or "").strip().lower()
+        if not host:
+            return "请输入域名或 IP"
+        # IP 判断
+        is_ip = False
+        try:
+            import ipaddress
+            ipaddress.ip_address(host.split("/")[0])
+            is_ip = True
+        except Exception:
+            is_ip = False
+
+        def lines(text):
+            out = []
+            for line in (text or "").replace(",", "\n").splitlines():
+                s = line.strip().lower()
+                if s and not s.startswith("#"):
+                    out.append(s.lstrip("."))
+            return out
+
+        def match_domain(h, rules):
+            for r in rules:
+                rr = r.lstrip(".")
+                if h == rr or h.endswith("." + rr) or h.endswith(rr):
+                    return r
+            return None
+
+        def match_ip(h, rules):
+            try:
+                import ipaddress
+                addr = ipaddress.ip_address(h.split("/")[0])
+            except Exception:
+                return None
+            for r in rules:
+                try:
+                    if "/" in r:
+                        if addr in ipaddress.ip_network(r, strict=False):
+                            return r
+                    elif str(addr) == r:
+                        return r
+                except Exception:
+                    if h == r:
+                        return r
+            return None
+
+        block = lines(getattr(self, "routing_extra_block", ""))
+        d_dom = lines(getattr(self, "routing_extra_direct", "")) + lines(getattr(self, "direct_domains", ""))
+        p_dom = lines(getattr(self, "routing_extra_proxy", "")) + lines(getattr(self, "proxy_domains", ""))
+        d_ip = lines(getattr(self, "routing_extra_ip_direct", ""))
+        p_ip = lines(getattr(self, "routing_extra_ip_proxy", ""))
+        mode = getattr(self, "proxy_mode", None) or "规则模式"
+
+        if is_ip:
+            m = match_ip(host, block)
+            if m:
+                return "拦截（命中黑名单 IP：%s）" % m
+            m = match_ip(host, d_ip)
+            if m:
+                return "直连（命中直连 IP：%s）" % m
+            m = match_ip(host, p_ip)
+            if m:
+                return "代理（命中代理 IP：%s）" % m
+        else:
+            m = match_domain(host, block)
+            if m:
+                return "拦截（命中黑名单：%s）" % m
+            m = match_domain(host, d_dom)
+            if m:
+                return "直连（命中直连域名：%s）" % m
+            m = match_domain(host, p_dom)
+            if m:
+                return "代理（命中代理域名：%s）" % m
+
+        if "直连" in str(mode):
+            return "直连（当前为直连模式）"
+        if "全局" in str(mode):
+            return "代理（当前为全局模式）"
+        # 规则模式默认：常见国内后缀直连，其余代理（与内置规则大致一致）
+        if not is_ip:
+            for suf in (".cn", ".中国", ".公司", ".网络"):
+                if host.endswith(suf):
+                    return "直连（规则模式默认：国内后缀 %s）" % suf
+        return "代理（规则模式默认：未命中自定义规则）"
+
+    def diagnose_start_failure(self, core_name: str = "", err_text: str = "") -> str:
+        """启动失败一键诊断摘要。"""
+        lines = ["---------- 启动失败诊断 ----------"]
+        core_name = (core_name or getattr(self, "proxy_core", "") or "").strip()
+        err_text = (err_text or "")[:800]
+        # 核心文件
+        try:
+            base = Path(getattr(self, "base_dir", Path(".")))
+            core_dir = base / "core"
+            mapping = {
+                "Xray": "xray.exe",
+                "sing-box": "sing-box.exe",
+                "Mihomo": "mihomo.exe",
+            }
+            for k, fn in mapping.items():
+                fp = core_dir / fn
+                lines.append("%s：%s" % (fn, "存在" if fp.is_file() else "缺失"))
+        except Exception as e:
+            lines.append("检查核心文件失败：%s" % e)
+        # 端口占用
+        for label, attr, default in (
+            ("SOCKS", "socks_port", 10808),
+            ("HTTP", "http_port", 10809),
+        ):
+            try:
+                port = int(getattr(self, attr, None) or default)
+            except Exception:
+                port = default
+            busy = False
+            try:
+                import socket
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.settimeout(0.3)
+                busy = s.connect_ex(("127.0.0.1", port)) == 0
+                s.close()
+            except Exception:
+                pass
+            lines.append("%s 端口 %s：%s" % (label, port, "被占用" if busy else "空闲"))
+        if err_text:
+            low = err_text.lower()
+            if "only one usage" in low or "address already in use" in low or "bind" in low:
+                lines.append("提示：端口被占用，请更换本地端口或结束占用进程后重试")
+            if "access is denied" in low or "permission" in low or "管理员" in err_text:
+                lines.append("提示：可能需要管理员权限（TUN/网卡相关）")
+            if "cannot find" in low or "no such file" in low or "缺失" in err_text:
+                lines.append("提示：核心或依赖文件缺失，请用「更新核心」重装")
+            lines.append("错误摘录：%s" % err_text.replace("\n", " ")[:240])
+        # 配置是否存在
+        try:
+            cfg = Path(getattr(self, "base_dir", Path("."))) / "core" / "config.json"
+            lines.append("配置文件：%s" % ("存在" if cfg.is_file() else "未生成"))
+        except Exception:
+            pass
+        text = "\n".join(lines)
+        try:
+            self.log(text)
+        except Exception:
+            pass
+        return text
+
+    def notify(self, title: str, body: str = ""):
+        """可选系统通知（默认关闭）。"""
+        if not getattr(self, "notify_enabled", False):
+            return
+        title = str(title or "Mobility")[:80]
+        body = str(body or "")[:160]
+        try:
+            # Windows 气泡：powershell 非阻塞
+            import subprocess
+            ps = (
+                "powershell -NoProfile -WindowStyle Hidden -Command \""
+                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; "
+                # 简化：用 balloon tip via systray 不可靠，退回 log
+                "\""
+            )
+            # 更稳妥：仅在托盘提示文字
+            if getattr(self, "tray_icon", None) is not None:
+                try:
+                    self.tray_icon.title = "%s - %s" % (title, body[:40])
+                except Exception:
+                    pass
+            self.log("通知：%s %s" % (title, body))
+        except Exception:
+            try:
+                self.log("通知：%s %s" % (title, body))
+            except Exception:
+                pass
+
+    def edit_node_note_dialog(self, node=None):
+        node = node or getattr(self, "current_node", None) or getattr(self, "_pending_node", None)
+        if not node:
+            self.log("请先选择节点再编辑备注/标签")
+            return
+        win = ctk.CTkToplevel(self)
+        win.title("节点备注与标签")
+        win.geometry("420x260")
+        win.transient(self)
+        try:
+            win.grab_set()
+        except Exception:
+            pass
+        ctk.CTkLabel(win, text=str(node.get("name") or "")[:60], font=("Microsoft YaHei UI", 13, "bold")).pack(
+            anchor="w", padx=16, pady=(12, 6)
+        )
+        ctk.CTkLabel(win, text="备注").pack(anchor="w", padx=16)
+        note_e = ctk.CTkEntry(win, height=32)
+        note_e.pack(fill="x", padx=16, pady=4)
+        note_e.insert(0, str(node.get("note") or node.get("remark") or ""))
+        ctk.CTkLabel(win, text="标签（逗号分隔）").pack(anchor="w", padx=16, pady=(8, 0))
+        tags_e = ctk.CTkEntry(win, height=32)
+        tags_e.pack(fill="x", padx=16, pady=4)
+        tags0 = node.get("tags") or ""
+        if isinstance(tags0, (list, tuple)):
+            tags0 = ",".join(str(x) for x in tags0)
+        tags_e.insert(0, str(tags0))
+
+        def ok():
+            node["note"] = note_e.get().strip()
+            raw = tags_e.get().strip()
+            node["tags"] = [x.strip() for x in raw.replace("，", ",").split(",") if x.strip()]
+            try:
+                self.save_settings()
+            except Exception:
+                pass
+            try:
+                self.refresh_node_list(keep_selection=True, resort=False)
+            except Exception:
+                pass
+            self.log("操作：已保存节点备注/标签")
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        bf = ctk.CTkFrame(win, fg_color="transparent")
+        bf.pack(fill="x", padx=16, pady=16)
+        ctk.CTkButton(bf, text="保存", width=90, command=ok).pack(side="right", padx=4)
+        ctk.CTkButton(bf, text="取消", width=90, command=win.destroy).pack(side="right")
+
     def open_routing_dialog(self):
         """路由与分流增强设置。"""
         win = ctk.CTkToplevel(self)
@@ -3738,6 +3973,29 @@ class App(ctk.CTk):
                 tb_direct.insert("1.0", preset)
             except Exception:
                 pass
+
+        # 规则预览
+        ctk.CTkLabel(form, text="规则预览（输入域名或 IP）", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(10, 2))
+        pv = ctk.CTkFrame(form, fg_color="transparent")
+        pv.pack(fill="x", pady=4)
+        preview_entry = ctk.CTkEntry(pv, height=30, placeholder_text="例如 www.google.com 或 1.1.1.1")
+        preview_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        preview_lbl = ctk.CTkLabel(form, text="结果：—", font=("Microsoft YaHei UI", 12), text_color=("#0F766E", "#5EEAD4"))
+        preview_lbl.pack(anchor="w", pady=(2, 4))
+
+        def do_preview():
+            # 先用当前文本框内容临时覆盖，便于保存前预览
+            self.routing_extra_direct = tb_direct.get("1.0", "end").strip()
+            self.routing_extra_proxy = tb_proxy.get("1.0", "end").strip()
+            self.routing_extra_block = tb_block.get("1.0", "end").strip()
+            self.routing_extra_ip_direct = tb_ip_d.get("1.0", "end").strip()
+            self.routing_extra_ip_proxy = tb_ip_p.get("1.0", "end").strip()
+            host = preview_entry.get().strip()
+            res = self.preview_route_decision(host)
+            preview_lbl.configure(text="结果：" + res)
+            self.log("操作：规则预览 %s → %s" % (host, res))
+
+        ctk.CTkButton(pv, text="预览", width=72, command=do_preview).pack(side="left")
 
         ctk.CTkButton(form, text="一键：仅代理国外", height=32, fg_color="#0D9488", command=apply_abroad_only).pack(fill="x", pady=(8, 4))
 
@@ -4569,6 +4827,8 @@ class App(ctk.CTk):
         # 右侧功能键 / 设置操作反馈（必须显示）
         if s.startswith("操作：") or s.startswith("操作:"):
             return True
+        if s.startswith("---------- 启动失败诊断") or "启动失败诊断" in s:
+            return True
         if any(x in s for x in (
             "日志已清空",
             "节点健康巡检",
@@ -4579,6 +4839,21 @@ class App(ctk.CTk):
             "备份失败",
             "导入失败",
             "导出失败",
+            "重要事件通知",
+            "通知：",
+            "规则预览",
+            "SOCKS 端口",
+            "HTTP 端口",
+            "xray.exe",
+            "sing-box.exe",
+            "mihomo.exe",
+            "配置文件：",
+            "提示：端口",
+            "提示：可能需要管理员",
+            "提示：核心或依赖",
+            "错误摘录",
+            "已保存节点备注",
+            "订阅状态",
         )):
             return True
         # 测速相关：需要让用户知道已开始/进度/完成
@@ -5045,6 +5320,21 @@ class App(ctk.CTk):
             except Exception:
                 pass
             return None
+
+
+    def on_notify_option(self):
+        try:
+            self.notify_enabled = bool(self.notify_check.get())
+        except Exception:
+            self.notify_enabled = False
+        try:
+            self.log("重要事件通知：%s" % ("已开启" if self.notify_enabled else "已关闭"))
+        except Exception:
+            pass
+        try:
+            self.save_settings()
+        except Exception:
+            pass
 
     def on_health_check_option(self):
         try:
@@ -5826,14 +6116,15 @@ class App(ctk.CTk):
             pystray.MenuItem("显示主窗口", self.tray_show_window, default=True),
             pystray.MenuItem("启动 / 重连", self.tray_start),
             pystray.MenuItem("停止代理", self.tray_stop),
-            pystray.MenuItem("重新连接当前节点", lambda: self.after(0, self._tray_reconnect)),
-            pystray.MenuItem("切换最低延迟节点", lambda: self.after(0, self._tray_select_best)),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("切换：规则模式", lambda: self.after(0, lambda: self._tray_set_mode("规则模式"))),
-            pystray.MenuItem("切换：全局模式", lambda: self.after(0, lambda: self._tray_set_mode("全局模式"))),
-            pystray.MenuItem("切换：PAC模式", lambda: self.after(0, lambda: self._tray_set_mode("PAC模式"))),
+            pystray.MenuItem("切换最低延迟", lambda: self.after(0, self._tray_select_best)),
+            pystray.MenuItem("规则 / 全局 / PAC", pystray.Menu(
+                pystray.MenuItem("规则模式", lambda: self.after(0, lambda: self._tray_set_mode("规则模式"))),
+                pystray.MenuItem("全局模式", lambda: self.after(0, lambda: self._tray_set_mode("全局模式"))),
+                pystray.MenuItem("PAC模式", lambda: self.after(0, lambda: self._tray_set_mode("PAC模式"))),
+            )),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("显示当前状态", lambda: self.after(0, self._tray_show_status)),
+            pystray.MenuItem("当前状态", lambda: self.after(0, self._tray_show_status)),
             pystray.MenuItem("托盘显示网速", lambda: self.after(0, self._toggle_tray_speed)),
             pystray.MenuItem("清除系统代理", lambda: self.after(0, self._hotkey_clear_proxy)),
             pystray.MenuItem("退出", self.tray_quit),
@@ -6102,6 +6393,7 @@ class App(ctk.CTk):
                 "routing_abroad_only": bool(getattr(self, "routing_abroad_only", False)),
                 "health_check_enabled": bool(getattr(self, "health_check_enabled", False)),
                 "health_check_interval_min": int(getattr(self, "health_check_interval_min", 5) or 5),
+                "notify_enabled": bool(getattr(self, "notify_enabled", False)),
                 "favorite_keys": list(getattr(self, "favorite_keys", []) or [])[:200],
                 "recent_keys": list(getattr(self, "recent_keys", []) or [])[:20],
                 "nodes": slim_nodes,
@@ -6230,6 +6522,7 @@ class App(ctk.CTk):
             self.routing_extra_ip_proxy = data.get("routing_extra_ip_proxy") or ""
             self.routing_abroad_only = bool(data.get("routing_abroad_only", False))
             self.health_check_enabled = bool(data.get("health_check_enabled", False))
+            self.notify_enabled = bool(data.get("notify_enabled", False))
             try:
                 self.health_check_interval_min = max(1, int(data.get("health_check_interval_min") or 5))
             except Exception:
@@ -6388,8 +6681,19 @@ class App(ctk.CTk):
             return list(self.nodes)
         out = []
         for n in self.nodes:
-            blob = f"{n.get('name','')} {n.get('address','')} {n.get('protocol','')}".lower()
-            if kw in blob:
+            if not isinstance(n, dict):
+                continue
+            tags = n.get("tags") or ""
+            if isinstance(tags, (list, tuple)):
+                tags = " ".join(str(x) for x in tags)
+            blob = "%s %s %s %s %s" % (
+                n.get("name", ""),
+                n.get("address", ""),
+                n.get("protocol", ""),
+                n.get("note", "") or n.get("remark", "") or "",
+                tags,
+            )
+            if kw in blob.lower():
                 out.append(n)
         return out
 
@@ -6991,7 +7295,15 @@ class App(ctk.CTk):
 
 
     def refresh_sub_select(self):
-        names = [s.get("name") or (s.get("url") or "")[:24] for s in self.subscriptions]
+        names = []
+        for s in self.subscriptions:
+            base = s.get("name") or (s.get("url") or "")[:24]
+            if s.get("last_err"):
+                base = "%s ·失败" % base
+            elif s.get("last_ok"):
+                base = "%s ·%s" % (base, (s.get("last_ok") or "")[-5:])
+            names.append(base)
+            s["_display"] = base
         if not names:
             self.sub_select.configure(values=["（无订阅）"])
             self.sub_select.set("（无订阅）")
@@ -7000,7 +7312,7 @@ class App(ctk.CTk):
         cur = self.subscription_url
         for s in self.subscriptions:
             if s.get("url") == cur:
-                self.sub_select.set(s.get("name") or (s.get("url") or "")[:24])
+                self.sub_select.set(s.get("_display") or s.get("name") or (s.get("url") or "")[:24])
                 return
         self.sub_select.set(names[0])
 
@@ -7008,10 +7320,19 @@ class App(ctk.CTk):
         name = value or self.sub_select.get()
         for s in self.subscriptions:
             n = s.get("name") or (s.get("url") or "")[:24]
-            if n == name:
+            disp = s.get("_display") or n
+            if n == name or disp == name:
                 self.entry.delete(0, "end")
                 self.entry.insert(0, s.get("url") or "")
                 self.subscription_url = s.get("url") or ""
+                # 状态摘要
+                try:
+                    if s.get("last_err"):
+                        self.log("订阅状态：%s 上次失败 %s" % (n, s.get("last_err")))
+                    elif s.get("last_ok"):
+                        self.log("订阅状态：%s 上次成功 %s（%s 节点）" % (n, s.get("last_ok"), s.get("last_count") or "?"))
+                except Exception:
+                    pass
                 break
 
     def add_subscription(self):
@@ -7305,8 +7626,26 @@ class App(ctk.CTk):
                             self.log("订阅拉取失败，%.1f 秒后重试（%s/3）…" % (wait, attempt + 1))
                             time.sleep(wait)
                         else:
+                            try:
+                                for s in list(getattr(self, "subscriptions", None) or []):
+                                    if (s.get("url") or "").strip() == text:
+                                        s["last_err"] = str(last_err)[:120]
+                                        s["last_ok"] = s.get("last_ok") or ""
+                                        break
+                            except Exception:
+                                pass
                             raise last_err
                 new_nodes = parse_nodes_any(resp.text) or parse_subscription_content(resp.text)
+                try:
+                    import time as _time
+                    for s in list(getattr(self, "subscriptions", None) or []):
+                        if (s.get("url") or "").strip() == text:
+                            s["last_ok"] = _time.strftime("%Y-%m-%d %H:%M")
+                            s["last_err"] = ""
+                            s["last_count"] = len(new_nodes or [])
+                            break
+                except Exception:
+                    pass
                 sub_name = "订阅"
                 try:
                     if getattr(self, "sub_select", None) is not None:
@@ -10397,6 +10736,10 @@ class App(ctk.CTk):
                 tun_s = " + TUN" if getattr(self, "tun_enabled", False) else ""
                 self.log(f"代理已启动（sing-box{tun_s}）")
                 try:
+                    self.notify("代理已启动", "sing-box")
+                except Exception:
+                    pass
+                try:
                     self._tray_notify("Mobility", "代理已连接")
                 except Exception:
                     pass
@@ -10451,6 +10794,17 @@ class App(ctk.CTk):
                 if self.mihomo_process is not None and self.mihomo_process.poll() is not None:
                     self.log("Mihomo 启动失败，请查看 core/mihomo.log")
                     try:
+                        _mh_err = ""
+                        try:
+                            if mh_log.exists():
+                                _mh_err = mh_log.read_text(encoding="utf-8", errors="ignore")[-500:]
+                        except Exception:
+                            pass
+                        self.diagnose_start_failure("Mihomo", _mh_err or "mihomo exit")
+                        self.notify("启动失败", "Mihomo")
+                    except Exception:
+                        pass
+                    try:
                         if mh_log.exists():
                             txt = mh_log.read_text(encoding="utf-8", errors="ignore")
                             for ln in txt.strip().splitlines()[-15:]:
@@ -10491,6 +10845,10 @@ class App(ctk.CTk):
                 ))
                 tun_s = " + TUN" if getattr(self, "tun_enabled", False) else ""
                 self.log("代理已启动（Mihomo%s）" % tun_s)
+                try:
+                    self.notify("代理已启动", "Mihomo")
+                except Exception:
+                    pass
                 try:
                     self._tray_notify("Mobility", "代理已连接")
                 except Exception:
@@ -10607,6 +10965,11 @@ class App(ctk.CTk):
                         pass
                     self.save_settings()
                     self.log("请关闭 TUN 后重新启动，或点击 TUN 时自动下载 wintun")
+                try:
+                    self.diagnose_start_failure("Xray", (full or "") or ("exit %s" % ret))
+                    self.notify("启动失败", "Xray")
+                except Exception:
+                    pass
                 self.xray_process = None
                 self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
                 return
@@ -10692,6 +11055,10 @@ class App(ctk.CTk):
                 ))
                 self.log("代理已启动" + ("（sing-box TUN）" if getattr(self, "tun_enabled", False) else ""))
                 try:
+                    self.notify("代理已启动", "Xray")
+                except Exception:
+                    pass
+                try:
                     self._tray_notify("Mobility", "代理已连接")
                 except Exception:
                     pass
@@ -10730,6 +11097,11 @@ class App(ctk.CTk):
 
         except Exception as e:
             self.log(f"启动失败：{e}")
+            try:
+                self.diagnose_start_failure(getattr(self, "proxy_core", "") or "core", str(e))
+                self.notify("启动失败", str(e)[:80])
+            except Exception:
+                pass
             self.xray_process = None
 
         self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
