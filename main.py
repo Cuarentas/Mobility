@@ -13,7 +13,8 @@ import ctypes
 import shutil
 import requests
 from pathlib import Path
-from threading import Thread, Lock
+from threading import Thread
+import threading, Lock
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 try:
@@ -71,7 +72,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.2"
+APP_VERSION = "0.29.3"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -734,6 +735,26 @@ def parse_tuic(link: str) -> dict | None:
     except Exception:
         return None
 
+
+
+def node_dup_key(node: dict) -> str:
+    """用于判断节点是否重复：协议+地址+端口+uuid/密码。"""
+    if not isinstance(node, dict):
+        return ""
+    proto = (node.get("protocol") or "").lower().strip()
+    addr = (node.get("address") or "").lower().strip()
+    port = str(node.get("port") or "").strip()
+    uid = str(
+        node.get("uuid")
+        or node.get("id")
+        or node.get("password")
+        or node.get("token")
+        or node.get("private_key")
+        or ""
+    ).strip()
+    if not uid:
+        uid = str(node.get("name") or "").strip()
+    return "%s|%s|%s|%s" % (proto, addr, port, uid)
 
 def parse_link(link: str) -> dict | None:
     link = link.strip()
@@ -3538,19 +3559,13 @@ class App(ctk.CTk):
                 n["_group"] = group_name
                 n["group"] = group_name
                 n["from_local"] = True
-        # 保留已有节点分组，新节点单独一组
-        seen = set()
-        merged = []
-        for n in list(self.nodes or []) + nodes:
-            if not isinstance(n, dict):
-                continue
-            key = "%s|%s|%s|%s" % (n.get("protocol"), n.get("address"), n.get("port"), n.get("name"))
-            if key in seen:
-                continue
-            seen.add(key)
-            if not n.get("_group") and not n.get("group"):
+        # 保留已有分组；重复节点弹窗询问覆盖/保留
+        for n in nodes:
+            if isinstance(n, dict) and not n.get("_group") and not n.get("group"):
                 n["_group"] = "默认"
-            merged.append(n)
+        merged = self.merge_nodes_with_dup_policy(list(self.nodes or []), nodes, context="本地导入")
+        if merged is None:
+            return
         self.nodes = merged
         self.group_nodes_by_sub = True
         try:
@@ -4889,6 +4904,8 @@ class App(ctk.CTk):
             "状态：",
             "查看当前状态",
             "Hysteria",
+            "重复节点",
+            "发现",
         )):
             return True
         # 测速相关：需要让用户知道已开始/进度/完成
@@ -5622,6 +5639,173 @@ class App(ctk.CTk):
             pass
         self.log("已合并 %d 个节点到「%s」" % (moved, target))
         return moved
+
+
+    def ask_duplicate_nodes_policy(self, dup_count: int, samples: list) -> str:
+        """弹窗询问重复节点处理：overwrite / keep / cancel。"""
+        result = {"choice": "keep"}
+        try:
+            win = ctk.CTkToplevel(self)
+            win.title("发现重复节点")
+            win.geometry("420x280")
+            win.transient(self)
+            try:
+                win.grab_set()
+            except Exception:
+                pass
+            try:
+                win.focus_force()
+            except Exception:
+                pass
+            ctk.CTkLabel(
+                win,
+                text="发现 %s 个重复节点" % int(dup_count),
+                font=("Microsoft YaHei UI", 15, "bold"),
+            ).pack(anchor="w", padx=20, pady=(16, 6))
+            sample = "、".join([str(x)[:28] for x in (samples or [])[:5]])
+            if sample:
+                ctk.CTkLabel(
+                    win,
+                    text="例如：%s%s" % (sample, "…" if dup_count > 5 else ""),
+                    font=("Microsoft YaHei UI", 12),
+                    text_color=("gray40", "gray60"),
+                    wraplength=380,
+                    justify="left",
+                ).pack(anchor="w", padx=20, pady=(0, 8))
+            ctk.CTkLabel(
+                win,
+                text="请选择处理方式：\n· 覆盖：用新导入的节点替换已有重复项\n· 保留：跳过重复，只加入新节点\n· 取消：放弃本次导入",
+                font=("Microsoft YaHei UI", 12),
+                justify="left",
+            ).pack(anchor="w", padx=20, pady=6)
+
+            def set_choice(c):
+                result["choice"] = c
+                try:
+                    win.grab_release()
+                except Exception:
+                    pass
+                try:
+                    win.destroy()
+                except Exception:
+                    pass
+
+            bf = ctk.CTkFrame(win, fg_color="transparent")
+            bf.pack(fill="x", padx=20, pady=16)
+            ctk.CTkButton(bf, text="覆盖", width=90, fg_color="#DC2626", command=lambda: set_choice("overwrite")).pack(side="left", padx=4)
+            ctk.CTkButton(bf, text="保留", width=90, command=lambda: set_choice("keep")).pack(side="left", padx=4)
+            ctk.CTkButton(bf, text="取消", width=90, fg_color="gray50", command=lambda: set_choice("cancel")).pack(side="right", padx=4)
+            try:
+                win.protocol("WM_DELETE_WINDOW", lambda: set_choice("cancel"))
+            except Exception:
+                pass
+            try:
+                self.wait_window(win)
+            except Exception:
+                try:
+                    win.wait_window()
+                except Exception:
+                    pass
+        except Exception as e:
+            try:
+                self.log("重复节点对话框失败：%s（默认保留）" % e)
+            except Exception:
+                pass
+            result["choice"] = "keep"
+        return result.get("choice") or "keep"
+
+    def ask_duplicate_nodes_policy_from_thread(self, dup_count: int, samples: list) -> str:
+        """工作线程中弹出重复节点对话框并等待结果。"""
+        result = {"choice": "keep"}
+        ev = threading.Event()
+
+        def _ui():
+            try:
+                result["choice"] = self.ask_duplicate_nodes_policy(dup_count, samples)
+            except Exception:
+                result["choice"] = "keep"
+            finally:
+                ev.set()
+
+        try:
+            self.after(0, _ui)
+            ev.wait(timeout=180)
+        except Exception:
+            result["choice"] = "keep"
+        exp = result.get("choice") or "keep"
+        return exp
+
+    def merge_nodes_with_dup_policy(self, existing: list, incoming: list, context: str = "导入") -> list | None:
+        """合并节点；若有重复则询问覆盖/保留/取消。返回 None 表示用户取消。"""
+        existing = [n for n in (existing or []) if isinstance(n, dict)]
+        incoming = [n for n in (incoming or []) if isinstance(n, dict)]
+        if not incoming:
+            return list(existing)
+
+        old_map = {}
+        for n in existing:
+            k = node_dup_key(n)
+            if k:
+                old_map[k] = n
+
+        dups = []
+        for n in incoming:
+            k = node_dup_key(n)
+            if k and k in old_map:
+                dups.append(n)
+
+        policy = "keep"
+        if dups:
+            names = [str(n.get("name") or n.get("address") or "节点") for n in dups[:8]]
+            try:
+                self.log("提示：%s 发现 %s 个重复节点" % (context, len(dups)))
+            except Exception:
+                pass
+            try:
+                policy = self.ask_duplicate_nodes_policy_from_thread(len(dups), names)
+            except Exception:
+                policy = "keep"
+            if policy == "cancel":
+                try:
+                    self.log("%s已取消（存在重复节点）" % context)
+                except Exception:
+                    pass
+                return None
+            try:
+                self.log("%s重复节点处理：%s" % (context, "覆盖" if policy == "overwrite" else "保留"))
+            except Exception:
+                pass
+
+        if policy == "overwrite":
+            drop = set(node_dup_key(n) for n in dups if node_dup_key(n))
+            base = [n for n in existing if node_dup_key(n) not in drop]
+            seen = set()
+            new_list = []
+            for n in incoming:
+                k = node_dup_key(n)
+                if not k:
+                    new_list.append(n)
+                    continue
+                if k in seen:
+                    for i in range(len(new_list) - 1, -1, -1):
+                        if node_dup_key(new_list[i]) == k:
+                            new_list[i] = n
+                            break
+                else:
+                    seen.add(k)
+                    new_list.append(n)
+            return base + new_list
+
+        seen = set(node_dup_key(n) for n in existing if node_dup_key(n))
+        merged = list(existing)
+        for n in incoming:
+            k = node_dup_key(n)
+            if k and k in seen:
+                continue
+            if k:
+                seen.add(k)
+            merged.append(n)
+        return merged
 
     def import_clipboard_thread(self):
         Thread(target=self.import_clipboard, daemon=True).start()
@@ -7728,29 +7912,20 @@ class App(ctk.CTk):
                         n["_group"] = sub_name
                         n["group"] = sub_name
                 # 多订阅共存：只替换本订阅组，保留其它在线组与本地组
-                seen = set()
-                merged = []
+                base = []
                 for n in list(prev_nodes or []):
                     if not isinstance(n, dict):
                         continue
                     g = (n.get("_group") or n.get("group") or "").strip()
                     if g == sub_name:
                         continue
-                    key = "%s|%s|%s|%s" % (n.get("protocol"), n.get("address"), n.get("port"), n.get("name"))
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    merged.append(n)
-                added = 0
-                for n in list(new_nodes or []):
-                    if not isinstance(n, dict):
-                        continue
-                    key = "%s|%s|%s|%s" % (n.get("protocol"), n.get("address"), n.get("port"), n.get("name"))
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    merged.append(n)
-                    added += 1
+                    base.append(n)
+                merged = self.merge_nodes_with_dup_policy(base, list(new_nodes or []), context="订阅加载")
+                if merged is None:
+                    # 用户取消：恢复原列表
+                    self.nodes = list(prev_nodes or [])
+                    return
+                added = max(0, len(merged) - len(base))
                 self.nodes = merged
                 self.group_nodes_by_sub = True
                 # 新拉取的分组默认折叠，避免展开大量节点导致卡顿
