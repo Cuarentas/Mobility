@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.8"
+APP_VERSION = "0.29.9"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1451,6 +1451,8 @@ def build_outbound(node: dict) -> dict:
             user["flow"] = flow
 
         network = str(node.get("network") or node.get("type") or "tcp").lower().strip()
+        if network in ("websocket", "ws"):
+            network = "ws"
         if network in ("httpupgrade", "http_upgrade"):
             network = "httpupgrade"
         if network in ("splithttp", "xhttp"):
@@ -1496,7 +1498,7 @@ def build_outbound(node: dict) -> dict:
             stream["realitySettings"] = {
                 "show": False,
                 "serverName": sni,
-                "fingerprint": fp,
+                "fingerprint": fp or "chrome",
                 "publicKey": (node.get("pbk") or "").strip(),
                 "shortId": (node.get("sid") or "").strip(),
                 "spiderX": (node.get("spx") or "") or "",
@@ -2150,7 +2152,7 @@ class App(ctk.CTk):
         self.log_filter_entry.pack(side="left", padx=(0, 4))
         self.log_filter_entry.bind("<KeyRelease>", lambda e: self.apply_log_filter())
         ctk.CTkLabel(log_tools, text="高度", font=("Microsoft YaHei UI", 11)).pack(side="left", padx=(4, 2))
-        self.log_height_var = ctk.StringVar(value=str(getattr(self, "log_height_px", 200) or 200))
+        self.log_height_var = ctk.StringVar(value=str(getattr(self, "log_height_px", 120) or 120))
         self.log_height_combo = ctk.CTkComboBox(
             log_tools, values=["120", "160", "200", "260", "320", "400", "520"],
             width=70, height=26, variable=self.log_height_var, command=self.on_log_height_change,
@@ -2166,9 +2168,9 @@ class App(ctk.CTk):
         except Exception:
             pass
         try:
-            _lh = int(self.log_height_var.get() or 200)
+            _lh = int(self.log_height_var.get() or 120)
         except Exception:
-            _lh = 200
+            _lh = 120
         self.log_box = ctk.CTkTextbox(log_frame, height=max(100, min(800, _lh)), font=("Consolas", 11))
         self.log_box.pack(fill="both", expand=True, pady=4)
         self._log_lines = []

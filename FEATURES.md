@@ -23,3 +23,6 @@
 
 ## 构建产物
 - 便携包：主程序 + core（xray / sing-box / mihomo / hysteria）+ 规则文件
+
+## 说明
+使用前请阅读仓库 README 中的免责声明。
