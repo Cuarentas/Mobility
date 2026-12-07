@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.0"
+APP_VERSION = "0.29.1"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -4854,6 +4854,8 @@ class App(ctk.CTk):
             "错误摘录",
             "已保存节点备注",
             "订阅状态",
+            "托盘网速显示",
+            "实时统计",
         )):
             return True
         # 测速相关：需要让用户知道已开始/进度/完成
@@ -6184,72 +6186,91 @@ class App(ctk.CTk):
 
 
     def _ensure_speed_bar(self):
-        """任务栏旁常驻小网速条（不依赖鼠标悬停托盘）。"""
-        if getattr(self, "_speed_bar", None) is not None:
-            try:
-                if self._speed_bar.winfo_exists():
-                    return
-            except Exception:
-                pass
-        try:
-            bar = ctk.CTkToplevel(self)
-            bar.overrideredirect(True)
-            bar.attributes("-topmost", True)
-            try:
-                bar.attributes("-toolwindow", True)
-            except Exception:
-                pass
-            bar.geometry("200x28")
-            lbl = ctk.CTkLabel(bar, text="↑0 ↓0", font=("Consolas", 12),
-                               fg_color=("#0F172A", "#0F172A"), text_color="#E2E8F0",
-                               width=200, height=28)
-            lbl.pack(fill="both", expand=True)
-            self._speed_bar = bar
-            self._speed_bar_label = lbl
-            self._place_speed_bar()
-        except Exception:
-            self._speed_bar = None
+        """不再创建独立悬浮窗；网速仅写入系统托盘图标标题。"""
+        self._hide_speed_bar()
 
     def _place_speed_bar(self):
-        try:
-            bar = getattr(self, "_speed_bar", None)
-            if not bar or not bar.winfo_exists():
-                return
-            sw = bar.winfo_screenwidth()
-            sh = bar.winfo_screenheight()
-            # 右下角、任务栏上方
-            bar.geometry("200x28+%d+%d" % (sw - 220, sh - 72))
-        except Exception:
-            pass
+        return
 
     def _hide_speed_bar(self):
         try:
             bar = getattr(self, "_speed_bar", None)
-            if bar and bar.winfo_exists():
-                bar.destroy()
+            if bar is not None:
+                try:
+                    if bar.winfo_exists():
+                        bar.destroy()
+                except Exception:
+                    try:
+                        bar.destroy()
+                    except Exception:
+                        pass
         except Exception:
             pass
         self._speed_bar = None
         self._speed_bar_label = None
 
+    def _update_tray_speed_title(self, up_s: str = "", down_s: str = ""):
+        if not getattr(self, "tray_show_speed", False):
+            return
+        icon = getattr(self, "tray_icon", None)
+        if icon is None:
+            return
+        try:
+            if not up_s and not down_s:
+                up = getattr(self, "_speed_up", 0) or 0
+                down = getattr(self, "_speed_down", 0) or 0
+                if hasattr(self, "_fmt_bytes"):
+                    up_s = self._fmt_bytes(up)
+                    down_s = self._fmt_bytes(down)
+                else:
+                    up_s = str(int(up))
+                    down_s = str(int(down))
+            st = "运行" if getattr(self, "is_running", False) else "未运行"
+            icon.title = "Mobility %s  ↑%s/s ↓%s/s" % (st, up_s, down_s)
+        except Exception:
+            pass
+
     def _toggle_tray_speed(self):
         self.tray_show_speed = not bool(getattr(self, "tray_show_speed", False))
-        self.log("托盘网速显示：%s" % ("开启" if self.tray_show_speed else "关闭"))
+        self.log("托盘网速显示：%s（任务栏托盘图标，无独立窗口）" % ("开启" if self.tray_show_speed else "关闭"))
         if self.tray_show_speed:
-            # 开启实时统计，否则没有数据
+            self._live_stats_before_tray_speed = bool(getattr(self, "live_stats_enabled", False))
             try:
                 self.live_stats_enabled = True
                 if hasattr(self, "live_stats_var"):
                     self.live_stats_var.set(True)
             except Exception:
                 pass
-            self._ensure_speed_bar()
-        else:
-            self._hide_speed_bar()
             try:
-                self.update_tray_icon()
+                if hasattr(self, "live_stats_switch"):
+                    self.live_stats_switch.select()
             except Exception:
                 pass
+            self._hide_speed_bar()
+            self._update_tray_speed_title("0", "0")
+        else:
+            self._hide_speed_bar()
+            prev = bool(getattr(self, "_live_stats_before_tray_speed", False))
+            if not prev:
+                try:
+                    self.live_stats_enabled = False
+                    if hasattr(self, "live_stats_var"):
+                        self.live_stats_var.set(False)
+                    if hasattr(self, "live_stats_switch"):
+                        self.live_stats_switch.deselect()
+                except Exception:
+                    pass
+            try:
+                if getattr(self, "tray_icon", None) is not None:
+                    st = "运行中" if getattr(self, "is_running", False) else "未连接"
+                    self.tray_icon.title = "Mobility - %s" % st
+            except Exception:
+                pass
+        try:
+            self.save_settings()
+        except Exception:
+            pass
+
 
     def _update_tray_speed_title(self, up_s, down_s):
         if not getattr(self, "tray_show_speed", False):
@@ -9138,15 +9159,13 @@ class App(ctk.CTk):
                             pass
                         try:
                             if getattr(self, "tray_show_speed", False):
-                                self._ensure_speed_bar()
-                                if getattr(self, "_speed_bar_label", None):
-                                    self._speed_bar_label.configure(
-                                        text="↑%s/s  ↓%s/s" % (
-                                            self._fmt_bytes(speed_up),
-                                            self._fmt_bytes(speed_down),
-                                        )
+                                try:
+                                    self._update_tray_speed_title(
+                                        self._fmt_bytes(speed_up),
+                                        self._fmt_bytes(speed_down),
                                     )
-                                    self._place_speed_bar()
+                                except Exception:
+                                    self._update_tray_speed_title()
                         except Exception:
                             pass
                     if hasattr(self, "stat_mem_label"):
@@ -9173,6 +9192,21 @@ class App(ctk.CTk):
                     Thread(target=self._sample_stats_worker, daemon=True).start()
         else:
             self.log("实时统计：已关闭")
+            # 关闭实时统计时同步关闭托盘网速，并去掉悬浮窗残留
+            if getattr(self, "tray_show_speed", False):
+                self.tray_show_speed = False
+                self._live_stats_before_tray_speed = False
+                try:
+                    self._hide_speed_bar()
+                except Exception:
+                    pass
+                try:
+                    if getattr(self, "tray_icon", None) is not None:
+                        st = "运行中" if getattr(self, "is_running", False) else "未连接"
+                        self.tray_icon.title = "Mobility - %s" % st
+                except Exception:
+                    pass
+                self.log("托盘网速显示：已随实时统计关闭")
             try:
                 if hasattr(self, "stat_up_label"):
                     self.stat_up_label.configure(text="↑ --")
