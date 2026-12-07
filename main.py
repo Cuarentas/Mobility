@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.28.1"
+APP_VERSION = "0.28.2"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -4561,11 +4561,26 @@ class App(ctk.CTk):
             except Exception:
                 pass
     def _ui_log_allowed(self, line: str) -> bool:
-        """界面日志：启停、测速进度、警告/错误。"""
+        """界面日志：启停、测速进度、功能键操作、警告/错误。"""
         s = (line or "").strip()
         if not s:
             return False
         low = s.lower()
+        # 右侧功能键 / 设置操作反馈（必须显示）
+        if s.startswith("操作：") or s.startswith("操作:"):
+            return True
+        if any(x in s for x in (
+            "日志已清空",
+            "节点健康巡检",
+            "健康巡检",
+            "已备份配置",
+            "已导入",
+            "已导出",
+            "备份失败",
+            "导入失败",
+            "导出失败",
+        )):
+            return True
         # 测速相关：需要让用户知道已开始/进度/完成
         if any(x in s for x in (
             "开始并行测速", "测速完成", "进度 ", "已选择最低延迟",
