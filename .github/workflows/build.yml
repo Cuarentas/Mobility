@@ -246,6 +246,24 @@ jobs:
             if (-not (Test-Path $fp)) { throw "missing core file: $f" }
             Write-Host "OK $f $((Get-Item $fp).Length)"
           }
+          
+          # Hysteria2 第四核心
+          if (-not ((Test-Path "core-cache\hysteria.exe") -and ((Get-Item "core-cache\hysteria.exe").Length -gt 1000))) {
+            Write-Host "resolving hysteria latest..."
+            $hapi = "https://api.github.com/repos/apernet/hysteria/releases/latest"
+            $hrel = Invoke-RestMethod -Uri $hapi -Headers @{ "User-Agent" = "Mobility-Build" }
+            $hasset = $hrel.assets | Where-Object { $_.name -match "windows-amd64\.exe$" } | Select-Object -First 1
+            if (-not $hasset) { $hasset = $hrel.assets | Where-Object { $_.name -match "windows-amd64" } | Select-Object -First 1 }
+            if ($hasset) {
+              Write-Host "hysteria asset: $($hasset.name)"
+              & curl.exe -L --fail --retry 2 -A "Mozilla/5.0" -o "core-cache\hysteria.exe" $hasset.browser_download_url
+            } else { Write-Host "hysteria asset not found, skip" }
+          }
+          if (Test-Path "core-cache\hysteria.exe") {
+            Copy-Item "core-cache\hysteria.exe" "core\hysteria.exe" -Force
+            Write-Host "hysteria.exe ready"
+          }
+
           Write-Host "======== core ready ========"
 
       - name: Sync APP_VERSION with release tag
@@ -298,6 +316,9 @@ jobs:
           }
           if (Test-Path "core\mihomo.exe") {
             Copy-Item -Path "core\mihomo.exe" -Destination "$coreDir\mihomo.exe" -Force
+          }
+          if (Test-Path "core\hysteria.exe") {
+            Copy-Item -Path "core\hysteria.exe" -Destination "$coreDir\hysteria.exe" -Force
           } else {
             throw "缺少文件: mihomo.exe"
           }
