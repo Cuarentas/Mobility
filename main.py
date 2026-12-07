@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.5"
+APP_VERSION = "0.29.6"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -446,6 +446,10 @@ def fetch_xray_latest_version() -> str:
 
 def fetch_singbox_latest_version() -> str:
     return fetch_github_latest_tag("SagerNet/sing-box")
+
+
+def fetch_hysteria_latest_version() -> str:
+    return fetch_github_latest_tag("apernet/hysteria")
 
 
 def fetch_mihomo_latest_version() -> str:
@@ -2148,7 +2152,7 @@ class App(ctk.CTk):
         self.log_filter_entry.bind("<KeyRelease>", lambda e: self.apply_log_filter())
         ctk.CTkButton(log_tools, text="复制", width=48, height=26, command=self.copy_log).pack(side="left", padx=2)
         ctk.CTkButton(log_tools, text="清空", width=48, height=26, fg_color="#DC2626", command=self.clear_log).pack(side="left", padx=2)
-        self.log_box = ctk.CTkTextbox(log_frame, height=180, font=("Consolas", 11))
+        self.log_box = ctk.CTkTextbox(log_frame, height=200, font=("Consolas", 11))
         self.log_box.pack(fill="both", expand=True, pady=4)
         self._log_lines = []
         self._log_autoscroll = True
@@ -2156,35 +2160,19 @@ class App(ctk.CTk):
             self._setup_log_tags()
         except Exception:
             pass
-        # 节点区 + 日志区使用可拖动分割条，日志高度用户可调
+        # 稳定布局：勿重新 parent mid（否则右侧功能键会消失）
         try:
-            import tkinter as tk
             mid.pack_forget()
             log_frame.pack_forget()
             stats.pack_forget()
             bar.pack_forget()
             bar.pack(fill="x", pady=(0, 4))
             stats.pack(fill="x", pady=(2, 6))
-            self.content_pane = tk.PanedWindow(
-                body, orient="vertical", sashwidth=6, sashrelief="raised", bg="#94A3B8"
-            )
-            self.content_pane.pack(fill="both", expand=True, pady=4)
-            mid_wrap = tk.Frame(self.content_pane)
-            log_wrap = tk.Frame(self.content_pane)
-            mid.pack(in_=mid_wrap, fill="both", expand=True)
-            log_frame.pack(in_=log_wrap, fill="both", expand=True)
-            self.content_pane.add(mid_wrap, stretch="always", minsize=160)
-            self.content_pane.add(log_wrap, stretch="always", minsize=100)
-            try:
-                self.content_pane.sash_place(0, 0, 400)
-            except Exception:
-                pass
+            log_frame.pack(side="bottom", fill="both", expand=True, pady=(6, 0))
+            mid.pack(fill="both", expand=True, pady=4)
         except Exception:
-            try:
-                log_frame.pack(side="bottom", fill="both", expand=True, pady=(6, 0))
-                mid.pack(fill="both", expand=True, pady=4)
-            except Exception:
-                pass
+            pass
+
         self.log("Mobility 已启动")
         try:
             # 强制刷新右侧栏，减轻首次绘制发虚
@@ -4528,7 +4516,7 @@ class App(ctk.CTk):
         """二级窗口：每核心「仅检查」+「更新」共 6 个按钮；打开时不联网、不跑版本对比。"""
         win = ctk.CTkToplevel(self)
         win.title("更新核心")
-        win.geometry("400x460")
+        win.geometry("400x560")
         win.transient(self)
         try:
             win.attributes("-topmost", False)
@@ -4564,6 +4552,7 @@ class App(ctk.CTk):
             ("仅检查 Xray 版本", self.check_xray_version_only, "更新 Xray 核心", self.update_xray_core),
             ("仅检查 sing-box 版本", self.check_singbox_version_only, "更新 sing-box 核心", self.update_singbox_core),
             ("仅检查 Mihomo 版本", self.check_mihomo_version_only, "更新 Mihomo 核心", self.update_mihomo_core),
+            ("仅检查 Hysteria 版本", self.check_hysteria_version_only, "更新 Hysteria 核心", self.update_hysteria_core),
         ]
         for c1, f1, c2, f2 in rows:
             row = ctk.CTkFrame(body, fg_color="transparent")
@@ -4893,6 +4882,80 @@ class App(ctk.CTk):
         need = did_stop and was
         self._restore_running_state(need, did_stop=did_stop)
 
+
+    def check_hysteria_version_only(self):
+        self.log("检查 Hysteria 版本 ...")
+        try:
+            path = Path(getattr(self, "core_dir", Path("."))) / "hysteria.exe"
+            hy = find_hysteria()
+            if hy:
+                path = Path(hy)
+            local = get_core_binary_version(path, "hysteria") if path.exists() else "未安装"
+            self.log("本地 Hysteria：%s" % local)
+            remote = fetch_hysteria_latest_version()
+            if remote:
+                self.log("最新 Hysteria：%s" % remote)
+            else:
+                self.log("无法获取 Hysteria 最新版本")
+        except Exception as e:
+            self.log("检查 Hysteria 失败：%s" % e)
+
+    def update_hysteria_core(self):
+        was = self._capture_running_state()
+        did_stop = False
+        self.log("检查 Hysteria 版本 ...")
+        try:
+            path = Path(getattr(self, "core_dir", Path("."))) / "hysteria.exe"
+            local = get_core_binary_version(path, "hysteria") if path.exists() else "未安装"
+            self.log("本地 Hysteria：%s" % local)
+            remote = fetch_hysteria_latest_version()
+            if remote:
+                self.log("最新 Hysteria：%s" % remote)
+            if remote and local and local not in ("未知", "无", "未安装", "未找到") and not version_newer(remote, local):
+                self.log("Hysteria 已是最新版本（%s），无需更新" % local)
+                return
+            proc = getattr(self, "hysteria_process", None)
+            if proc is not None and proc.poll() is None:
+                try:
+                    self.stop_proxy()
+                    did_stop = True
+                except Exception:
+                    pass
+            self.log("正在下载 Hysteria 核心 ...")
+            core_dir = Path(getattr(self, "core_dir", Path(".")))
+            core_dir.mkdir(parents=True, exist_ok=True)
+            api = "https://api.github.com/repos/apernet/hysteria/releases/latest"
+            headers = {"User-Agent": "Mobility"}
+            data = requests.get(api, headers=headers, timeout=30).json()
+            asset = None
+            for a in data.get("assets") or []:
+                name = (a.get("name") or "").lower()
+                if "windows-amd64" in name and name.endswith(".exe"):
+                    asset = a
+                    break
+            if not asset:
+                self.log("未找到 Hysteria Windows 资源")
+                return
+            url = asset.get("browser_download_url")
+            dest = core_dir / "hysteria.exe"
+            tmp = core_dir / "hysteria.exe.part"
+            with requests.get(url, headers=headers, stream=True, timeout=120) as r:
+                r.raise_for_status()
+                with open(tmp, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=256 * 1024):
+                        if chunk:
+                            f.write(chunk)
+            tmp.replace(dest)
+            self.log("Hysteria 核心已更新：%s" % (remote or dest.name))
+        except Exception as e:
+            self.log("更新 Hysteria 失败：%s" % e)
+        finally:
+            try:
+                if did_stop and was:
+                    self.start_proxy_thread()
+            except Exception:
+                pass
+
     def update_all_cores(self):
         was = self._capture_running_state()
         self.log("开始检查并全部更新核心 ...")
@@ -4909,6 +4972,7 @@ class App(ctk.CTk):
             wrap(self.update_xray_core)
             wrap(self.update_singbox_core)
             wrap(self.update_mihomo_core)
+            wrap(self.update_hysteria_core)
         finally:
             self._skip_core_restore = False
         self.log("全部核心检查/更新结束（规则请用「更新规则」）")
