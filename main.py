@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.28.0"
+APP_VERSION = "0.28.1"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1886,6 +1886,13 @@ class App(ctk.CTk):
         self.lan_check.pack(anchor="w", padx=8, pady=3)
         self.tun_check = ctk.CTkCheckBox(right, text="TUN 模式", command=self.on_tun_toggle)
         self.tun_check.pack(anchor="w", padx=8, pady=3)
+        self.health_check = ctk.CTkCheckBox(right, text="节点健康巡检", command=self.on_health_check_option)
+        self.health_check.pack(anchor="w", padx=8, pady=3)
+        if getattr(self, "health_check_enabled", False):
+            try:
+                self.health_check.select()
+            except Exception:
+                pass
         # TUN/路由 详细设置见下方按钮区，避免重复入口
 
         # 端口：标签固定宽 + 输入框填满，避免启动时被裁切
@@ -1961,46 +1968,38 @@ class App(ctk.CTk):
         btn_box.grid_columnconfigure(0, weight=1, uniform="btn")
         btn_box.grid_columnconfigure(1, weight=1, uniform="btn")
 
-        self.core_type_btn = ctk.CTkButton(btn_box, text="核心设置", height=bh, command=self.open_core_type_dialog)
+        self.core_type_btn = ctk.CTkButton(btn_box, text="核心设置", height=bh, command=lambda: self._click_action("核心设置", self.open_core_type_dialog))
         self.core_type_btn.grid(row=0, column=0, sticky="ew", pady=3, padx=(0, 3))
-        self.hotkey_setting_btn = ctk.CTkButton(btn_box, text="热键设置", height=bh, command=self.open_hotkey_dialog)
+        self.hotkey_setting_btn = ctk.CTkButton(btn_box, text="热键设置", height=bh, command=lambda: self._click_action("热键设置", self.open_hotkey_dialog))
         self.hotkey_setting_btn.grid(row=0, column=1, sticky="ew", pady=3, padx=(3, 0))
 
-        self.tun_setting_btn = ctk.CTkButton(btn_box, text="TUN 设置", height=bh, command=self.open_tun_settings_dialog)
+        self.tun_setting_btn = ctk.CTkButton(btn_box, text="TUN 设置", height=bh, command=lambda: self._click_action("TUN 设置", self.open_tun_settings_dialog))
         self.tun_setting_btn.grid(row=1, column=0, sticky="ew", pady=3, padx=(0, 3))
-        self.route_setting_btn = ctk.CTkButton(btn_box, text="路由设置", height=bh, command=self.open_routing_dialog)
+        self.route_setting_btn = ctk.CTkButton(btn_box, text="路由设置", height=bh, command=lambda: self._click_action("路由设置", self.open_routing_dialog))
         self.route_setting_btn.grid(row=1, column=1, sticky="ew", pady=3, padx=(3, 0))
 
-        self.clear_log_btn = ctk.CTkButton(btn_box, text="清空日志", height=bh, command=self.clear_log)
+        self.clear_log_btn = ctk.CTkButton(btn_box, text="清空日志", height=bh, command=lambda: self._click_action("清空日志", self.clear_log))
         self.clear_log_btn.grid(row=2, column=0, sticky="ew", pady=3, padx=(0, 3))
-        self.update_btn = ctk.CTkButton(btn_box, text="检查更新", height=bh, command=self.check_update_thread)
+        self.update_btn = ctk.CTkButton(btn_box, text="检查更新", height=bh, command=lambda: self._click_action("检查更新", self.check_update_thread))
         self.update_btn.grid(row=2, column=1, sticky="ew", pady=3, padx=(3, 0))
 
-        self.core_update_btn = ctk.CTkButton(btn_box, text="更新核心", height=bh, command=self.open_core_update_dialog)
+        self.core_update_btn = ctk.CTkButton(btn_box, text="更新核心", height=bh, command=lambda: self._click_action("更新核心", self.open_core_update_dialog))
         self.core_update_btn.grid(row=3, column=0, sticky="ew", pady=3, padx=(0, 3))
-        self.geo_update_btn = ctk.CTkButton(btn_box, text="更新规则", height=bh, command=self.update_geo_thread)
+        self.geo_update_btn = ctk.CTkButton(btn_box, text="更新规则", height=bh, command=lambda: self._click_action("更新规则", self.update_geo_thread))
         self.geo_update_btn.grid(row=3, column=1, sticky="ew", pady=3, padx=(3, 0))
 
-        self.admin_btn = ctk.CTkButton(btn_box, text="管理员运行", height=bh, command=self.restart_as_admin)
+        self.admin_btn = ctk.CTkButton(btn_box, text="管理员运行", height=bh, command=lambda: self._click_action("管理员运行", self.restart_as_admin))
         self.admin_btn.grid(row=4, column=0, sticky="ew", pady=3, padx=(0, 3))
-        self.about_btn = ctk.CTkButton(btn_box, text="关于", height=bh, command=self.show_about)
+        self.about_btn = ctk.CTkButton(btn_box, text="关于", height=bh, command=lambda: self._click_action("关于", self.show_about))
         self.about_btn.grid(row=4, column=1, sticky="ew", pady=3, padx=(3, 0))
 
-        self.backup_btn = ctk.CTkButton(btn_box, text="备份配置", height=bh, command=self.export_full_backup)
+        self.backup_btn = ctk.CTkButton(btn_box, text="备份配置", height=bh, command=lambda: self._click_action("备份配置", self.export_full_backup))
         self.backup_btn.grid(row=5, column=0, sticky="ew", pady=3, padx=(0, 3))
-        self.restore_btn = ctk.CTkButton(btn_box, text="恢复配置", height=bh, command=self.import_config_dialog)
+        self.restore_btn = ctk.CTkButton(btn_box, text="恢复配置", height=bh, command=lambda: self._click_action("恢复配置", self.import_config_dialog))
         self.restore_btn.grid(row=5, column=1, sticky="ew", pady=3, padx=(3, 0))
 
-        self.health_check = ctk.CTkCheckBox(btn_box, text="节点健康巡检", command=self.on_health_check_option)
-        self.health_check.grid(row=6, column=0, columnspan=2, sticky="w", pady=3)
-        if getattr(self, "health_check_enabled", False):
-            try:
-                self.health_check.select()
-            except Exception:
-                pass
-
-        self.open_release_btn = ctk.CTkButton(btn_box, text="打开发布页", height=bh, command=self.open_releases_page)
-        self.open_release_btn.grid(row=7, column=0, columnspan=2, sticky="ew", pady=3)
+        self.open_release_btn = ctk.CTkButton(btn_box, text="打开发布页", height=bh, command=lambda: self._click_action("打开发布页", self.open_releases_page))
+        self.open_release_btn.grid(row=6, column=0, columnspan=2, sticky="ew", pady=3)
 
         # ===== 底部日志（首页） =====
         log_frame = ctk.CTkFrame(body, fg_color="transparent")
@@ -5017,11 +5016,30 @@ class App(ctk.CTk):
 
 
 
+    def _click_action(self, name: str, fn):
+        """右侧功能键统一记录点击，便于确认操作已触发。"""
+        try:
+            self.log("操作：%s" % name)
+        except Exception:
+            pass
+        try:
+            return fn()
+        except Exception as e:
+            try:
+                self.log("%s 失败：%s" % (name, e))
+            except Exception:
+                pass
+            return None
+
     def on_health_check_option(self):
         try:
             self.health_check_enabled = bool(self.health_check.get())
         except Exception:
             self.health_check_enabled = False
+        try:
+            self.log("节点健康巡检：%s" % ("已开启" if self.health_check_enabled else "已关闭"))
+        except Exception:
+            pass
         try:
             self.save_settings()
         except Exception:
