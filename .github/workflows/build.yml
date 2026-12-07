@@ -525,12 +525,12 @@ jobs:
 
             **Windows 便携版 · 多核心代理客户端**
 
-            解压即用 · Xray / sing-box / Mihomo · 订阅测速 · 系统代理 / TUN
+            解压即用 · Xray / sing-box / Mihomo / Hysteria · 订阅测速 · 系统代理 / TUN
 
             ### 本版本亮点
 
             - 零依赖运行：PyInstaller 绿色包，无需安装 Python
-            - 三核心内置：Xray-core、sing-box、Mihomo（构建时写入 core/）
+            - 四核心内置：Xray-core、sing-box、Mihomo、Hysteria（构建时写入 core/）
             - 路由数据齐全：geoip.dat、geosite.dat、wintun.dll（TUN）
             - 按协议映射核心：VMess / VLESS / Trojan / SS 等可分别指定
             - 订阅与节点：多订阅、测速筛选、连通性、扫码与二维码
