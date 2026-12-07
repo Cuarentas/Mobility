@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.7"
+APP_VERSION = "0.29.8"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1359,9 +1359,9 @@ def build_outbound(node: dict) -> dict:
             tls_flag = str(node.get("tls") or "").lower().strip()
         sni = (node.get("sni") or node.get("host") or node.get("address") or "")
         host_hdr = (node.get("host") or node.get("sni") or "").strip()
-        fp = str(node.get("fp") or "chrome").strip() or "chrome"
-        if fp in ("none", "0", ""):
-            fp = "chrome"
+        fp = str(node.get("fp") or "").strip()
+        if fp in ("none", "0"):
+            fp = ""
         try:
             port_i = int(node.get("port") or 443)
         except Exception:
@@ -1467,27 +1467,24 @@ def build_outbound(node: dict) -> dict:
                 security = "none"
 
         sni = (node.get("sni") or node.get("host") or node.get("address") or "")
-        fp = (node.get("fp") or "chrome") or "chrome"
-        fp = str(fp).strip().lower()
-        if fp in ("", "none", "0"):
+        fp = str(node.get("fp") or "").strip().lower()
+        if fp in ("none", "0"):
+            fp = ""
+        _fp_ok = ("chrome", "firefox", "safari", "edge", "ios", "android", "360", "qq", "random", "randomized")
+        if fp and fp not in _fp_ok:
             fp = "chrome"
-        # 兼容常见别名
-        _fp_alias = {"qq": "qq", "ios": "ios", "android": "android", "random": "random", "randomized": "randomized"}
-        if fp not in ("chrome", "firefox", "safari", "edge", "ios", "android", "360", "qq", "random", "randomized"):
-            fp = "chrome"
-
 
         if security == "tls":
             stream["security"] = "tls"
-            tls = {"serverName": sni, "fingerprint": fp}
+            tls = {"serverName": sni}
+            if fp:
+                tls["fingerprint"] = fp
             alpn = node.get("alpn")
             if alpn:
                 if isinstance(alpn, str):
                     tls["alpn"] = [x.strip() for x in alpn.split(",") if x.strip()]
                 elif isinstance(alpn, list):
                     tls["alpn"] = list(alpn)
-            elif network in ("ws", "httpupgrade"):
-                tls["alpn"] = ["http/1.1"]
             stream["tlsSettings"] = tls
         elif security == "reality":
             if network in ("ws", "websocket", "httpupgrade", "http"):
@@ -2159,8 +2156,15 @@ class App(ctk.CTk):
             width=70, height=26, variable=self.log_height_var, command=self.on_log_height_change,
         )
         self.log_height_combo.pack(side="left", padx=(0, 6))
-        ctk.CTkButton(log_tools, text="📋", width=36, height=26, command=self.copy_log).pack(side="left", padx=2)
-        ctk.CTkButton(log_tools, text="🗑", width=36, height=26, fg_color="#DC2626", command=self.clear_log).pack(side="left", padx=2)
+        self.btn_log_copy = ctk.CTkButton(log_tools, text="📋", width=36, height=26, command=self.copy_log, text_color="#111111")
+        self.btn_log_copy.pack(side="left", padx=2)
+        self.btn_log_clear = ctk.CTkButton(log_tools, text="🗑", width=36, height=26, command=self.clear_log, text_color="#111111")
+        self.btn_log_clear.pack(side="left", padx=2)
+        try:
+            self._attach_tooltip(self.btn_log_copy, "复制日志")
+            self._attach_tooltip(self.btn_log_clear, "清空日志")
+        except Exception:
+            pass
         try:
             _lh = int(self.log_height_var.get() or 200)
         except Exception:
@@ -2188,8 +2192,8 @@ class App(ctk.CTk):
 
 
         try:
-            self.status_bar = ctk.CTkFrame(body, fg_color=("gray88", "gray18"), height=32, corner_radius=6)
-            self.status_bar.pack(side="bottom", fill="x", pady=(4, 0))
+            self.status_bar = ctk.CTkFrame(self, fg_color=("gray85", "gray20"), height=36, corner_radius=0)
+            self.status_bar.pack(side="bottom", fill="x")
             self.status_bar.pack_propagate(False)
             left_s = ctk.CTkFrame(self.status_bar, fg_color="transparent")
             left_s.pack(side="left", padx=8)
@@ -5235,6 +5239,57 @@ class App(ctk.CTk):
         except Exception:
             pass
 
+
+
+    def _attach_tooltip(self, widget, text: str, delay_ms: int = 1000):
+        tip = {"win": None, "after": None}
+
+        def hide(_e=None):
+            try:
+                if tip["after"]:
+                    self.after_cancel(tip["after"])
+            except Exception:
+                pass
+            tip["after"] = None
+            try:
+                if tip["win"] is not None:
+                    tip["win"].destroy()
+            except Exception:
+                pass
+            tip["win"] = None
+
+        def show():
+            hide()
+            try:
+                import tkinter as tk
+                win = tk.Toplevel(self)
+                win.wm_overrideredirect(True)
+                try:
+                    win.attributes("-topmost", True)
+                except Exception:
+                    pass
+                lbl = tk.Label(win, text=text, bg="#111827", fg="#F9FAFB", font=("Microsoft YaHei UI", 9), padx=8, pady=4)
+                lbl.pack()
+                x = widget.winfo_rootx() + 8
+                y = widget.winfo_rooty() + widget.winfo_height() + 4
+                win.geometry("+%d+%d" % (x, y))
+                tip["win"] = win
+            except Exception:
+                pass
+
+        def schedule(_e=None):
+            hide()
+            try:
+                tip["after"] = self.after(int(delay_ms), show)
+            except Exception:
+                pass
+
+        try:
+            widget.bind("<Enter>", schedule)
+            widget.bind("<Leave>", hide)
+            widget.bind("<ButtonPress>", hide)
+        except Exception:
+            pass
 
     def on_log_height_change(self, value=None):
         try:
