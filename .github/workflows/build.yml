@@ -290,46 +290,10 @@ jobs:
       - name: Generate README from FEATURES
         shell: pwsh
         run: |
-          $ver = "0.0.0"
-          if (Test-Path "main.py") {
-            $m = Select-String -Path "main.py" -Pattern 'APP_VERSION\s*=\s*"([^"]+)"' | Select-Object -First 1
-            if ($m) { $ver = $m.Matches[0].Groups[1].Value }
+          Write-Host "README will be finalized in Update README step"
+          if (-not (Test-Path "FEATURES.md")) {
+            Set-Content -Path "FEATURES.md" -Value "四核心：Xray / sing-box / Mihomo / Hysteria" -Encoding UTF8
           }
-          $feat = ""
-          if (Test-Path "FEATURES.md") {
-            $feat = Get-Content "FEATURES.md" -Raw -Encoding UTF8
-          } else {
-            $feat = "便携代理客户端"
-          }
-          $lines = @(
-            "# Mobility",
-            "",
-            "**当前版本：v$ver**",
-            "",
-            "Windows 便携代理客户端（CustomTkinter + 多核心）。",
-            "",
-            "## 下载",
-            "",
-            "请到 [Releases](../../releases) 下载最新构建包，解压即用。",
-            "",
-            "## 功能说明",
-            "",
-            $feat.TrimEnd(),
-            "",
-            "## 使用说明",
-            "",
-            "1. 解压后运行主程序（无需安装 Python 环境）",
-            "2. 导入订阅或节点，测速后启动代理",
-            "3. 核心文件位于 core 目录，可在「更新核心」中检查/更新",
-            "",
-            "## 构建",
-            "",
-            "本仓库通过 GitHub Actions 自动打包。FEATURES.md 会在每次构建时同步进 README，请在增删功能时同步更新 FEATURES.md。"
-          )
-          $readme = ($lines -join "`n") + "`n"
-          $utf8NoBom = New-Object System.Text.UTF8Encoding $false
-          [System.IO.File]::WriteAllText("$pwd\README.md", $readme, $utf8NoBom)
-          Write-Host "README.md generated for v$ver"
 
       - name: Package final zip (含 Xray-core 与 geo 数据)
         shell: pwsh
@@ -387,7 +351,13 @@ jobs:
         shell: pwsh
         run: |
           $verTag = "${{ steps.version.outputs.tag }}"
-          if (-not $verTag) { $verTag = "v0.0.0" }
+          if (-not $verTag -or $verTag -eq "v" -or $verTag -eq "v0.0.0") {
+            if (Test-Path "main.py") {
+              $m = Select-String -Path "main.py" -Pattern 'APP_VERSION\s*=\s*"([^"]+)"' | Select-Object -First 1
+              if ($m) { $verTag = "v" + $m.Matches[0].Groups[1].Value }
+            }
+          }
+          if (-not $verTag) { $verTag = "latest" }
           $feat = ""
           if (Test-Path "FEATURES.md") {
             $feat = Get-Content "FEATURES.md" -Raw -Encoding UTF8
@@ -399,10 +369,10 @@ jobs:
             '',
             '**Windows 便携版 · 多核心代理客户端**',
             '',
-            ('[![Release](https://img.shields.io/github/v/release/Cuarentas/Mobility?style=flat-square)](../../releases)'),
-            ('[![Downloads](https://img.shields.io/github/downloads/Cuarentas/Mobility/latest/total?style=flat-square)](../../releases/latest)'),
+            '[![Release](https://img.shields.io/github/v/release/Cuarentas/Mobility?style=flat-square)](../../releases)',
+            '[![Downloads](https://img.shields.io/github/downloads/Cuarentas/Mobility/latest/total?style=flat-square)](../../releases/latest)',
             '',
-            ('当前版本：**' + $verTag + '** · 解压即用 · Xray / sing-box / Mihomo / Hysteria · 订阅测速 · 系统代理 / TUN'),
+            '解压即用 · Xray / sing-box / Mihomo / Hysteria · 订阅测速 · 系统代理 / TUN',
             '',
             '[下载最新版](../../releases/latest) · [提交问题](../../issues/new/choose) · [贡献指南](CONTRIBUTING.md)',
             '',
@@ -440,15 +410,27 @@ jobs:
             '2. 运行 Mobility.exe',
             '3. 加载订阅或导入节点 → 测速 → 启动',
             '',
+            '## Star History',
+            '',
+            '[![Star History Chart](https://api.star-history.com/svg?repos=Cuarentas/Mobility&type=Date)](https://star-history.com/#Cuarentas/Mobility&Date)',
+            '',
+            '## 免责声明',
+            '',
+            '1. 本软件仅供学习、研究与网络技术交流使用，请在符合当地法律法规的前提下使用。',
+            '2. 使用本软件访问任何网站、服务或内容所产生的后果，由用户自行承担。',
+            '3. 作者与贡献者不对因使用或无法使用本软件而导致的任何直接或间接损失负责。',
+            '4. 请勿将本软件用于任何违法、侵权或破坏网络安全的行为。',
+            '5. 继续下载、安装或使用即表示您已阅读并同意本声明。',
+            '',
             '## 构建与发布',
             '',
-            'GitHub Actions 自动打包。请在增删功能时同步更新 `FEATURES.md`，构建会把它写入本 README。',
+            'GitHub Actions 自动打包。请在增删功能时同步更新 `FEATURES.md`。',
             ''
           )
           $readme = ($lines -join "`n") + "`n"
           $utf8 = New-Object System.Text.UTF8Encoding $false
           [System.IO.File]::WriteAllText("$pwd\README.md", $readme, $utf8)
-          Write-Host "README.md synced for $verTag (4 cores + FEATURES)"
+          Write-Host "README.md synced ($verTag), no inline 当前版本 text"
 
       - name: Commit updated README
         if: steps.readme.outputs.readme_changed == 'true'
