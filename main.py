@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.20"
+APP_VERSION = "0.27.21"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -6159,8 +6159,44 @@ class App(ctk.CTk):
         if self.allow_lan:
             self.log("局域网设备可使用本机 IP + 本地端口作为代理")
 
+    def _all_group_names(self):
+        names = set()
+        for n in self.nodes or []:
+            if not isinstance(n, dict):
+                continue
+            g = (n.get("_group") or n.get("group") or "").strip()
+            if not g:
+                continue
+            try:
+                gn = normalize_group_name(g, local=g.startswith("本地")) or g
+            except Exception:
+                gn = g
+            names.add(g)
+            names.add(gn)
+        for item in getattr(self, "_group_header_meta", None) or []:
+            gn = (item.get("name") or "").strip()
+            if gn:
+                names.add(gn)
+        return names
+
+    def _collapse_others(self, keep: str):
+        """展开 keep，收起其它所有分组。"""
+        if not hasattr(self, "_collapsed_groups") or not isinstance(self._collapsed_groups, set):
+            self._collapsed_groups = set()
+        keep = (keep or "").strip()
+        try:
+            keep_n = normalize_group_name(keep, local=keep.startswith("本地")) or keep
+        except Exception:
+            keep_n = keep
+        for g in self._all_group_names():
+            if g == keep or g == keep_n:
+                self._collapsed_groups.discard(g)
+            else:
+                self._collapsed_groups.add(g)
+        self._active_test_group = keep_n or keep
+
     def _toggle_group_collapse(self, name: str):
-        """三角形折叠/展开：立即改图标，异步刷新（本地/在线/单节点同一逻辑）。"""
+        """三角形折叠/展开：展开时其它组自动收起。"""
         if not name:
             return
         if not hasattr(self, "_collapsed_groups") or not isinstance(self._collapsed_groups, set):
@@ -6174,13 +6210,12 @@ class App(ctk.CTk):
         aliases = {x for x in (name, name_n, key) if x}
         is_collapsed = any(a in self._collapsed_groups for a in aliases)
         if is_collapsed:
-            for a in list(aliases):
-                self._collapsed_groups.discard(a)
-            self._active_test_group = key
+            # 展开本中并收起其它
+            self._collapse_others(key)
             mark = "▾"
         else:
+            # 折叠本组
             self._collapsed_groups.add(key)
-            # 同时写入原始名，兼容旧状态
             self._collapsed_groups.add(name)
             mark = "▸"
         try:
@@ -6202,7 +6237,7 @@ class App(ctk.CTk):
         self._schedule_refresh_node_list(keep_selection=True, resort=False)
 
     def _on_group_header_click(self, name: str):
-        """单击分组标题：选中；若折叠则展开。"""
+        """单击分组标题：选中并展开，其它组收起。"""
         if not hasattr(self, "_collapsed_groups") or not isinstance(self._collapsed_groups, set):
             self._collapsed_groups = set()
         name = (name or "").strip()
@@ -6210,18 +6245,8 @@ class App(ctk.CTk):
             key = normalize_group_name(name, local=name.startswith("本地")) or name
         except Exception:
             key = name
-        self._active_test_group = key
-        aliases = {x for x in (name, key) if x}
-        was_collapsed = any(a in self._collapsed_groups for a in aliases)
-        if was_collapsed:
-            for a in list(aliases):
-                self._collapsed_groups.discard(a)
-            self._schedule_refresh_node_list(keep_selection=True, resort=False)
-        else:
-            try:
-                self._paint_group_headers()
-            except Exception:
-                pass
+        self._collapse_others(key)
+        self._schedule_refresh_node_list(keep_selection=True, resort=False)
 
     def _scroll_to_node(self, node: dict):
         """列表滚动到指定节点并尽量可见。"""
@@ -6291,19 +6316,8 @@ class App(ctk.CTk):
 
 
     def _focus_group_only(self, keep_name: str):
-        """展开 keep_name（不强制收起其它组，避免列表被抽空）。"""
-        keep_name = (keep_name or "").strip()
-        if not keep_name:
-            return
-        if not hasattr(self, "_collapsed_groups") or not isinstance(self._collapsed_groups, set):
-            self._collapsed_groups = set()
-        try:
-            key = normalize_group_name(keep_name, local=keep_name.startswith("本地")) or keep_name
-        except Exception:
-            key = keep_name
-        self._collapsed_groups.discard(keep_name)
-        self._collapsed_groups.discard(key)
-        self._active_test_group = key
+        """展开 keep_name，收起其它分组。"""
+        self._collapse_others(keep_name)
 
     def _paint_group_headers(self):
         """只更新分组标题高亮，不重建节点列表。"""
@@ -7386,7 +7400,9 @@ class App(ctk.CTk):
                 except Exception:
                     pass
             try:
-                self.select_best()
+                # 全部测速（_last_tested_group 为空）时跨组选最低延迟
+                fg = not bool((getattr(self, "_last_tested_group", None) or "").strip())
+                self.select_best(force_global=fg)
             except Exception:
                 pass
             # 存盘放到后台，避免卡住 UI
@@ -7410,17 +7426,18 @@ class App(ctk.CTk):
         if hasattr(self, "test_filter_btn"):
             self.after(0, lambda: self.test_filter_btn.configure(state="normal"))
 
-    def select_best(self):
+    def select_best(self, force_global: bool = False):
         if not self.nodes:
             self.log("没有节点可选")
             return
-        prefer_g = (
-            (getattr(self, "_last_tested_group", None) or "").strip()
-            or (getattr(self, "_active_test_group", None) or "").strip()
-        )
-        if not prefer_g:
-            cur = getattr(self, "current_node", None) or getattr(self, "_pending_node", None) or {}
-            prefer_g = (cur.get("_group") or cur.get("group") or "").strip()
+        # 全部测速：跨所有分组选最低延迟；分组测速：仅本组
+        if force_global:
+            prefer_g = ""
+        else:
+            prefer_g = (getattr(self, "_last_tested_group", None) or "").strip()
+            if not prefer_g:
+                # 仅当明确测过某组时才限制；否则不跨组限制
+                prefer_g = ""
 
         def _gnorm(g):
             g = (g or "").strip()
@@ -7472,30 +7489,35 @@ class App(ctk.CTk):
         self._pending_label = self._selected_label
         self._pending_key = node_key(best)
         g = (best.get("_group") or best.get("group") or "").strip()
-        if g:
-            try:
-                self._focus_group_only(g)
-            except Exception:
-                self._active_test_group = g
-                if not hasattr(self, "_collapsed_groups") or not isinstance(self._collapsed_groups, set):
-                    self._collapsed_groups = set()
-                self._collapsed_groups.discard(g)
-        self.refresh_node_list(keep_selection=True, resort=False)
-        try:
-            self._paint_node_buttons()
-        except Exception:
-            pass
-        try:
-            self.current_label.configure(text=self._short_node_text(best, f"{best.get('latency')}ms"))
-        except Exception:
-            pass
-        try:
-            self.after(80, lambda n=best: self._scroll_to_node(n))
-        except Exception:
-            pass
         gtxt = f"，分组：{g}" if g else ""
         self.log(f"已选择最低延迟：{best['name']} ({best['latency']}ms){gtxt}")
-        self.save_settings()
+        if g:
+            try:
+                self._collapse_others(g)
+            except Exception:
+                self._active_test_group = g
+        try:
+            self.refresh_node_list(keep_selection=True, resort=False)
+        except Exception:
+            pass
+        try:
+            self._focus_node_ui(best)
+        except Exception:
+            try:
+                self.current_label.configure(text=self._short_node_text(best, f"{best.get('latency')}ms"))
+            except Exception:
+                pass
+            try:
+                self.after(80, lambda n=best: self._scroll_to_node(n))
+            except Exception:
+                pass
+        try:
+            Thread(target=self.save_settings, daemon=True).start()
+        except Exception:
+            try:
+                self.save_settings()
+            except Exception:
+                pass
 
     def resolve_live_node(self, node):
         """按唯一键从当前 self.nodes 取最新节点对象，避免列表刷新后引用失效。"""
