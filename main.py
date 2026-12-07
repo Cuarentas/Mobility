@@ -71,7 +71,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.27.21"
+APP_VERSION = "0.28.0"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1580,7 +1580,13 @@ class App(ctk.CTk):
         self.routing_extra_direct = ""
         self.routing_extra_proxy = ""
         self.routing_extra_block = ""
+        self.routing_extra_ip_direct = ""
+        self.routing_extra_ip_proxy = ""
         self.routing_abroad_only = False
+        self.health_check_enabled = False
+        self.health_check_interval_min = 5
+        self._health_job = None
+        self._sub_refresh_fail_count = 0
         self.favorite_keys = []
         self.recent_keys = []
         self.proxy_core = "Xray"
@@ -1980,8 +1986,21 @@ class App(ctk.CTk):
         self.about_btn = ctk.CTkButton(btn_box, text="关于", height=bh, command=self.show_about)
         self.about_btn.grid(row=4, column=1, sticky="ew", pady=3, padx=(3, 0))
 
+        self.backup_btn = ctk.CTkButton(btn_box, text="备份配置", height=bh, command=self.export_full_backup)
+        self.backup_btn.grid(row=5, column=0, sticky="ew", pady=3, padx=(0, 3))
+        self.restore_btn = ctk.CTkButton(btn_box, text="恢复配置", height=bh, command=self.import_config_dialog)
+        self.restore_btn.grid(row=5, column=1, sticky="ew", pady=3, padx=(3, 0))
+
+        self.health_check = ctk.CTkCheckBox(btn_box, text="节点健康巡检", command=self.on_health_check_option)
+        self.health_check.grid(row=6, column=0, columnspan=2, sticky="w", pady=3)
+        if getattr(self, "health_check_enabled", False):
+            try:
+                self.health_check.select()
+            except Exception:
+                pass
+
         self.open_release_btn = ctk.CTkButton(btn_box, text="打开发布页", height=bh, command=self.open_releases_page)
-        self.open_release_btn.grid(row=4, column=0, columnspan=2, sticky="ew", pady=3)
+        self.open_release_btn.grid(row=7, column=0, columnspan=2, sticky="ew", pady=3)
 
         # ===== 底部日志（首页） =====
         log_frame = ctk.CTkFrame(body, fg_color="transparent")
@@ -2905,6 +2924,7 @@ class App(ctk.CTk):
                 ("复制当前节点", self.copy_selected_node),
                 ("删除当前节点", self.delete_selected_node),
                 ("连通性测试", self.connectivity_test_thread),
+                ("立即健康巡检", self.health_check_once_thread),
                 ("测速筛选结果", self.test_filtered_thread),
                 ("测速/连通性设置", self.open_speed_settings_dialog),
             ],
@@ -3581,7 +3601,7 @@ class App(ctk.CTk):
         """路由与分流增强设置。"""
         win = ctk.CTkToplevel(self)
         win.title("路由与分流设置")
-        win.geometry("520x580")
+        win.geometry("560x740")
         win.transient(self)
         try:
             win.grab_set()
@@ -3622,6 +3642,58 @@ class App(ctk.CTk):
         tb_direct = box("强制直连（含原直连域名）", d0)
         tb_proxy = box("强制代理（含原代理域名）", p0)
         tb_block = box("拦截（黑名单）", getattr(self, "routing_extra_block", "") or "")
+        tb_ip_d = box("强制直连 IP/CIDR", getattr(self, "routing_extra_ip_direct", "") or "")
+        tb_ip_p = box("强制代理 IP/CIDR", getattr(self, "routing_extra_ip_proxy", "") or "")
+
+        ie = ctk.CTkFrame(form, fg_color="transparent")
+        ie.pack(fill="x", pady=(6, 2))
+
+        def export_rules():
+            try:
+                from tkinter import filedialog
+                path = filedialog.asksaveasfilename(
+                    title="导出分流规则", defaultextension=".json",
+                    initialfile="Mobility-rules.json",
+                    filetypes=[("JSON", "*.json")],
+                )
+                if not path:
+                    return
+                payload = {
+                    "routing_extra_direct": tb_direct.get("1.0", "end").strip(),
+                    "routing_extra_proxy": tb_proxy.get("1.0", "end").strip(),
+                    "routing_extra_block": tb_block.get("1.0", "end").strip(),
+                    "routing_extra_ip_direct": tb_ip_d.get("1.0", "end").strip(),
+                    "routing_extra_ip_proxy": tb_ip_p.get("1.0", "end").strip(),
+                }
+                Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                self.log("已导出分流规则：" + path)
+            except Exception as e:
+                self.log("导出规则失败：%s" % e)
+
+        def import_rules():
+            try:
+                from tkinter import filedialog
+                path = filedialog.askopenfilename(title="导入分流规则", filetypes=[("JSON", "*.json")])
+                if not path:
+                    return
+                data = json.loads(Path(path).read_text(encoding="utf-8"))
+                mapping = (
+                    (tb_direct, "routing_extra_direct"),
+                    (tb_proxy, "routing_extra_proxy"),
+                    (tb_block, "routing_extra_block"),
+                    (tb_ip_d, "routing_extra_ip_direct"),
+                    (tb_ip_p, "routing_extra_ip_proxy"),
+                )
+                for tb, key in mapping:
+                    if key in data:
+                        tb.delete("1.0", "end")
+                        tb.insert("1.0", data.get(key) or "")
+                self.log("已导入分流规则：" + path)
+            except Exception as e:
+                self.log("导入规则失败：%s" % e)
+
+        ctk.CTkButton(ie, text="导出规则 JSON", width=110, command=export_rules).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(ie, text="导入规则 JSON", width=110, command=import_rules).pack(side="left")
 
         ctk.CTkLabel(form, text="从 URL 更新规则集", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(10, 2))
         ru = ctk.CTkFrame(form, fg_color="transparent")
@@ -3677,6 +3749,8 @@ class App(ctk.CTk):
             self.routing_extra_direct = tb_direct.get("1.0", "end").strip()
             self.routing_extra_proxy = tb_proxy.get("1.0", "end").strip()
             self.routing_extra_block = tb_block.get("1.0", "end").strip()
+            self.routing_extra_ip_direct = tb_ip_d.get("1.0", "end").strip()
+            self.routing_extra_ip_proxy = tb_ip_p.get("1.0", "end").strip()
             self.direct_domains = ",".join(
                 [x.strip() for x in self.routing_extra_direct.replace(",", "\n").splitlines() if x.strip()]
             )
@@ -4732,7 +4806,14 @@ class App(ctk.CTk):
         self.after(350, self._startup_tray_hotkeys)
         self.after(1500, self.update_home_stats)
         try:
-            self.schedule_subscription_refresh()
+            self.after(800, self.schedule_subscription_refresh)
+        except Exception:
+            try:
+                self.schedule_subscription_refresh()
+            except Exception:
+                pass
+        try:
+            self.after(1200, self.schedule_health_check)
         except Exception:
             pass
         if getattr(self, "start_minimized", False) and TRAY_AVAILABLE:
@@ -4935,6 +5016,122 @@ class App(ctk.CTk):
             self.log("输入无效，请输入数字（如 0.5、2、36）")
 
 
+
+    def on_health_check_option(self):
+        try:
+            self.health_check_enabled = bool(self.health_check.get())
+        except Exception:
+            self.health_check_enabled = False
+        try:
+            self.save_settings()
+        except Exception:
+            pass
+        self.schedule_health_check()
+
+    def schedule_health_check(self):
+        job = getattr(self, "_health_job", None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+            self._health_job = None
+        if not getattr(self, "health_check_enabled", False):
+            return
+        try:
+            mins = max(1, int(getattr(self, "health_check_interval_min", 5) or 5))
+        except Exception:
+            mins = 5
+        ms = mins * 60 * 1000
+
+        def _tick():
+            try:
+                Thread(target=self._health_check_worker, daemon=True).start()
+            except Exception:
+                pass
+            self.schedule_health_check()
+
+        self._health_job = self.after(ms, _tick)
+
+    def health_check_once_thread(self):
+        Thread(target=self._health_check_worker, daemon=True).start()
+
+    def _health_check_worker(self):
+        """轻量巡检：仅探测当前代理/节点，不强制切换。"""
+        if getattr(self, "_halt_actions", False):
+            return
+        if not getattr(self, "is_running", False):
+            return
+        node = getattr(self, "current_node", None) or getattr(self, "_pending_node", None)
+        if not node:
+            return
+        name = node.get("name") or "当前节点"
+        ok = False
+        detail = ""
+        try:
+            host = str(node.get("address") or "")
+            port = int(node.get("port") or 0)
+            if host and port:
+                lat = tcp_ping(host, port, timeout=3.0)
+                ok = lat is not None and int(lat) >= 0
+                detail = ("TCP %sms" % lat) if ok else "TCP 失败"
+            else:
+                detail = "无节点地址"
+        except Exception as e:
+            ok = False
+            detail = str(e)[:80]
+        # 若代理在跑，再经本地端口做一次轻量探测
+        if getattr(self, "is_running", False):
+            try:
+                import socket as _s
+                sp = int(getattr(self, "socks_port", None) or 10808)
+                ss = _s.create_connection(("127.0.0.1", sp), timeout=2.0)
+                ss.close()
+                if ok:
+                    detail = detail + " / 本地端口OK"
+                else:
+                    detail = "本地端口OK"
+                    ok = True
+            except Exception:
+                if ok:
+                    detail = detail + " / 本地端口异常"
+                else:
+                    detail = "本地端口异常"
+        msg = "健康巡检：%s → %s（%s）" % (name, "正常" if ok else "异常", detail)
+        try:
+            self.after(0, lambda m=msg: self.log(m))
+        except Exception:
+            pass
+
+    def export_full_backup(self):
+        """一键导出完整备份（节点+设置+规则）。"""
+        try:
+            from tkinter import filedialog
+        except Exception:
+            self.log("无法打开文件对话框")
+            return
+        path = filedialog.asksaveasfilename(
+            title="备份配置",
+            defaultextension=".json",
+            initialfile="Mobility-backup-" + APP_VERSION + ".json",
+            filetypes=[("JSON", "*.json"), ("All", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            self.save_settings()
+            raw = self.settings_path.read_text(encoding="utf-8")
+            data = json.loads(raw) if raw.strip() else {}
+            data["_backup_meta"] = {
+                "app": "Mobility",
+                "version": APP_VERSION,
+                "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            self.log("已备份配置：" + path)
+        except Exception as e:
+            self.log("备份失败：%s" % e)
+
     def schedule_subscription_refresh(self):
         # 取消旧定时
         job = getattr(self, "_refresh_job", None)
@@ -4957,13 +5154,24 @@ class App(ctk.CTk):
             return
         ms = int(float(hours) * 3600 * 1000)
 
+        fail_n = int(getattr(self, "_sub_refresh_fail_count", 0) or 0)
+        if fail_n >= 3:
+            ms = int(ms * min(3.0, 1.0 + fail_n * 0.5))
+
         def _tick():
-            pass  # 静默自动更新
-            self.load_nodes_thread()
+            try:
+                if hasattr(self, "refresh_all_subs_thread"):
+                    self.refresh_all_subs_thread()
+                else:
+                    self.load_nodes_thread()
+            except Exception:
+                try:
+                    self.load_nodes_thread()
+                except Exception:
+                    pass
             self.schedule_subscription_refresh()
 
         self._refresh_job = self.after(ms, _tick)
-        pass  # 静默
 
 
     def _auto_refresh_sub(self):
@@ -5856,7 +6064,11 @@ class App(ctk.CTk):
                 "routing_extra_direct": getattr(self, "routing_extra_direct", "") or "",
                 "routing_extra_proxy": getattr(self, "routing_extra_proxy", "") or "",
                 "routing_extra_block": getattr(self, "routing_extra_block", "") or "",
+                "routing_extra_ip_direct": getattr(self, "routing_extra_ip_direct", "") or "",
+                "routing_extra_ip_proxy": getattr(self, "routing_extra_ip_proxy", "") or "",
                 "routing_abroad_only": bool(getattr(self, "routing_abroad_only", False)),
+                "health_check_enabled": bool(getattr(self, "health_check_enabled", False)),
+                "health_check_interval_min": int(getattr(self, "health_check_interval_min", 5) or 5),
                 "favorite_keys": list(getattr(self, "favorite_keys", []) or [])[:200],
                 "recent_keys": list(getattr(self, "recent_keys", []) or [])[:20],
                 "nodes": slim_nodes,
@@ -5981,7 +6193,14 @@ class App(ctk.CTk):
             self.routing_extra_direct = data.get("routing_extra_direct") or ""
             self.routing_extra_proxy = data.get("routing_extra_proxy") or ""
             self.routing_extra_block = data.get("routing_extra_block") or ""
+            self.routing_extra_ip_direct = data.get("routing_extra_ip_direct") or ""
+            self.routing_extra_ip_proxy = data.get("routing_extra_ip_proxy") or ""
             self.routing_abroad_only = bool(data.get("routing_abroad_only", False))
+            self.health_check_enabled = bool(data.get("health_check_enabled", False))
+            try:
+                self.health_check_interval_min = max(1, int(data.get("health_check_interval_min") or 5))
+            except Exception:
+                self.health_check_interval_min = 5
             try:
                 self.favorite_keys = list(data.get("favorite_keys") or [])[:200]
             except Exception:
@@ -7035,20 +7254,23 @@ class App(ctk.CTk):
                 self.log("正在拉取订阅...")
                 last_err = None
                 resp = None
-                for attempt in range(2):
+                for attempt in range(3):
                     try:
                         resp = requests.get(
                             text,
-                            timeout=12,
-                            headers={"User-Agent": "Mozilla/5.0 Mobility/0.4"},
+                            timeout=15,
+                            headers={"User-Agent": "Mozilla/5.0 Mobility/" + APP_VERSION},
                         )
                         resp.raise_for_status()
+                        self._sub_refresh_fail_count = 0
                         break
                     except Exception as e:
                         last_err = e
-                        if attempt == 0:
-                            self.log("订阅拉取失败，0.3 秒后重试…")
-                            time.sleep(0.3)
+                        self._sub_refresh_fail_count = int(getattr(self, "_sub_refresh_fail_count", 0) or 0) + 1
+                        if attempt < 2:
+                            wait = 0.5 * (2 ** attempt)
+                            self.log("订阅拉取失败，%.1f 秒后重试（%s/3）…" % (wait, attempt + 1))
+                            time.sleep(wait)
                         else:
                             raise last_err
                 new_nodes = parse_nodes_any(resp.text) or parse_subscription_content(resp.text)
@@ -7555,6 +7777,17 @@ class App(ctk.CTk):
         return None
 
 
+
+    def _parse_ip_list(self, text: str) -> list:
+        out = []
+        if not text:
+            return out
+        for chunk in text.replace(",", "\n").splitlines():
+            s = chunk.strip()
+            if s and not s.startswith("#"):
+                out.append(s)
+        return out
+
     def parse_domain_list(self, text: str) -> list:
         if not text:
             return []
@@ -7630,6 +7863,12 @@ class App(ctk.CTk):
             rules.append({"type": "field", "outboundTag": "proxy", "domain": extra_p})
         if extra_b:
             rules.append({"type": "field", "outboundTag": "block", "domain": extra_b})
+        ip_d = self._parse_ip_list(getattr(self, "routing_extra_ip_direct", "") or "")
+        ip_p = self._parse_ip_list(getattr(self, "routing_extra_ip_proxy", "") or "")
+        if ip_d:
+            rules.append({"type": "field", "outboundTag": "direct", "ip": ip_d})
+        if ip_p:
+            rules.append({"type": "field", "outboundTag": "proxy", "ip": ip_p})
 
         # 直连模式：全部直连
         if mode == "直连模式":
