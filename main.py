@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.16"
+APP_VERSION = "0.29.17"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1779,7 +1779,7 @@ class App(ctk.CTk):
         super().__init__()
 
         self.title("Mobility")
-        self.geometry("1100x720")
+        self.geometry("920x700")
         self.resizable(True, True)
         self.minsize(720, 560)
 
@@ -2095,14 +2095,57 @@ class App(ctk.CTk):
                                              text_color=("gray40", "gray60"))
         self.node_count_label.pack(anchor="w", padx=10)
 
-        self.node_header = ctk.CTkFrame(left, fg_color=("gray80", "gray30"), height=28)
-        self.node_header.pack(fill="x", padx=6, pady=(4, 0))
-        self.node_header.pack_propagate(False)
-        for text, w in [("#", 36), ("类型", 64), ("别名", 150), ("地址", 100), ("端口", 52), ("传输", 52), ("分组", 86), ("延迟", 56)]:
-            ctk.CTkLabel(self.node_header, text=text, width=w, height=28, anchor="w",
-                         font=("Microsoft YaHei UI", 11, "bold")).pack(side="left", padx=2)
-        self.node_list = ctk.CTkScrollableFrame(left, height=320)
-        self.node_list.pack(fill="both", expand=True, padx=6, pady=(0, 8))
+        import tkinter as tk
+        from tkinter import ttk
+        style = ttk.Style()
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        try:
+            style.configure("Mobility.Treeview", rowheight=26, font=("Microsoft YaHei UI", 10))
+            style.configure("Mobility.Treeview.Heading", font=("Microsoft YaHei UI", 10, "bold"))
+            style.map("Mobility.Treeview",
+                      background=[("selected", "#2563EB")],
+                      foreground=[("selected", "#FFFFFF")])
+        except Exception:
+            pass
+        tree_frame = ctk.CTkFrame(left, fg_color="transparent")
+        tree_frame.pack(fill="both", expand=True, padx=6, pady=(4, 8))
+        cols = ("type", "name", "address", "port", "net", "group", "delay")
+        self.node_tree = ttk.Treeview(
+            tree_frame, columns=cols, show="tree headings", selectmode="browse",
+            style="Mobility.Treeview", height=12,
+        )
+        self.node_tree.heading("#0", text="#", anchor="w")
+        self.node_tree.column("#0", width=44, minwidth=36, stretch=False)
+        for cid, text, w in [
+            ("type", "类型", 70), ("name", "别名", 150), ("address", "地址", 110),
+            ("port", "端口", 56), ("net", "传输", 60), ("group", "分组", 90), ("delay", "延迟", 60),
+        ]:
+            self.node_tree.heading(cid, text=text, anchor="w")
+            self.node_tree.column(cid, width=w, minwidth=40, stretch=True)
+        ysb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.node_tree.yview)
+        xsb = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.node_tree.xview)
+        self.node_tree.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
+        self.node_tree.grid(row=0, column=0, sticky="nsew")
+        ysb.grid(row=0, column=1, sticky="ns")
+        xsb.grid(row=1, column=0, sticky="ew")
+        tree_frame.grid_rowconfigure(0, weight=1)
+        tree_frame.grid_columnconfigure(0, weight=1)
+        self.node_list = tree_frame
+        self._node_tree_iids = {}
+        self._tree_group_iids = {}
+        self._tree_iid_node = {}
+        self.node_tree.bind("<<TreeviewSelect>>", self._on_tree_select)
+        self.node_tree.bind("<Double-1>", self._on_tree_double)
+        self.node_tree.bind("<Return>", self.confirm_pending_node)
+        self.node_tree.bind("<Button-3>", self._on_tree_right)
+        try:
+            self.node_tree.bind("<<TreeviewOpen>>", self._on_tree_open)
+            self.node_tree.bind("<<TreeviewClose>>", self._on_tree_close)
+        except Exception:
+            pass
         try:
             left.pack_propagate(True)
         except Exception:
@@ -2361,6 +2404,82 @@ class App(ctk.CTk):
             if hasattr(self, "socks_entry"):
                 self.socks_entry.update()
                 self.http_entry.update()
+        except Exception:
+            pass
+
+
+    def _on_tree_open(self, event=None):
+        try:
+            iid = self.node_tree.focus()
+            if iid and str(iid).startswith("g:"):
+                g = str(iid)[2:]
+                collapsed = getattr(self, "_collapsed_groups", None)
+                if isinstance(collapsed, set) and g in collapsed:
+                    collapsed.discard(g)
+        except Exception:
+            pass
+
+    def _on_tree_close(self, event=None):
+        try:
+            iid = self.node_tree.focus()
+            if iid and str(iid).startswith("g:"):
+                g = str(iid)[2:]
+                collapsed = getattr(self, "_collapsed_groups", None)
+                if not isinstance(collapsed, set):
+                    collapsed = set()
+                    self._collapsed_groups = collapsed
+                collapsed.add(g)
+        except Exception:
+            pass
+
+    def _on_tree_select(self, event=None):
+        try:
+            tree = getattr(self, "node_tree", None)
+            if not tree:
+                return
+            sel = tree.selection()
+            if not sel:
+                return
+            iid = sel[0]
+            if str(iid).startswith("g:"):
+                return
+            meta = getattr(self, "_tree_iid_node", {}) or {}
+            node = meta.get(iid)
+            if isinstance(node, dict):
+                self._pending_node = node
+                try:
+                    self._pending_key = node_key(node)
+                except Exception:
+                    pass
+                try:
+                    lat = node.get("latency")
+                    lat_s = f"{lat}ms" if isinstance(lat, int) and lat >= 0 else ""
+                    if hasattr(self, "current_label") and self.current_label:
+                        self.current_label.configure(text=self._short_node_text(node, lat_s))
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _on_tree_double(self, event=None):
+        try:
+            self.confirm_pending_node()
+        except Exception:
+            pass
+        return "break"
+
+    def _on_tree_right(self, event=None):
+        try:
+            tree = self.node_tree
+            row = tree.identify_row(event.y)
+            if not row or str(row).startswith("g:"):
+                return
+            tree.selection_set(row)
+            meta = getattr(self, "_tree_iid_node", {}) or {}
+            node = meta.get(row)
+            if isinstance(node, dict):
+                self._pending_node = node
+                self._node_context_menu(event, node)
         except Exception:
             pass
 
@@ -8715,43 +8834,38 @@ class App(ctk.CTk):
             chosen = TEST_WORKERS_DEFAULT
         workers = min(chosen, max(1, total))
         timeout = float(getattr(self, "test_timeout", DEFAULT_TEST_TIMEOUT) or DEFAULT_TEST_TIMEOUT)
-        self.log(f"开始真实延迟测速（经核心 HTTP，接近 v2rayN）：{total} 个节点，批大小 {workers}，超时 {timeout}s")
-
+        self.log(f"开始并行测速：{total} 个节点，并发 {workers}，超时 {timeout}s")
+        # 测速期间挂起列表重建，避免滚动/刷新卡顿
+        self._suspend_ui_refresh = True
         t_start = time.perf_counter()
         ok = 0
-        done = 0
-        # 分批：每批启动一次临时 Xray，多入站测真实延迟
-        xray_path = str(Path(self.core_dir) / "xray.exe")
-        if not Path(xray_path).exists():
-            xray_path = str(Path(self.core_dir) / "xray")
-        work = Path(self.core_dir) / "delay_test"
-        batch_size = max(4, min(int(workers), 24))
-        for off in range(0, total, batch_size):
-            batch = targets[off:off + batch_size]
-            nodes_batch = [n for _, n in batch]
+
+        def _one(pair):
+            i, node = pair
             try:
-                res = batch_real_delay_test(
-                    nodes_batch, xray_path, work, timeout=timeout,
-                    log_fn=lambda m: None,
-                )
-            except Exception as e:
-                self.log("批测速异常：%s" % e)
-                res = {}
-            for bi, (gi, node) in enumerate(batch):
-                ms = res.get(bi)
-                if ms is None:
-                    # 回退 TCP，避免全空
-                    try:
-                        ms = tcp_ping(node.get("address"), int(node.get("port") or 0), timeout=min(timeout, 3.0))
-                    except Exception:
-                        ms = None
-                if ms is None:
-                    self.nodes[gi]["latency"] = -1
-                else:
-                    self.nodes[gi]["latency"] = int(ms)
-                    ok += 1
-                done += 1
-            self.log(f"  进度 {done}/{total} ...")
+                ms = tcp_ping(node.get("address"), int(node.get("port") or 0), timeout=timeout)
+            except Exception:
+                ms = None
+            return i, ms
+
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futs = [ex.submit(_one, p) for p in targets]
+                done = 0
+                for fut in as_completed(futs):
+                    if getattr(self, "_halt_actions", False):
+                        break
+                    i, ms = fut.result()
+                    done += 1
+                    if ms is None:
+                        self.nodes[i]["latency"] = -1
+                    else:
+                        self.nodes[i]["latency"] = int(ms)
+                        ok += 1
+                    if done % max(1, total // 5) == 0 or done == total:
+                        self.log(f"  进度 {done}/{total} ...")
+        finally:
+            self._suspend_ui_refresh = False
 
         elapsed = time.perf_counter() - t_start
         self.log(f"测速完成：成功 {ok}/{total}，耗时 {elapsed:.1f}s")
@@ -12090,7 +12204,8 @@ class App(ctk.CTk):
             self._restarting = False
             self._failover_tried = set()
             # 取消已排队的 after 回调（探测/故障转移）
-            for attr in ("_failover_after_id", "_probe_after_id", "_watch_after_id"):
+            self._manual_node_lock = True  # 停止后禁止自动切换直到用户再操作
+            for attr in ("_failover_after_id", "_probe_after_id", "_watch_after_id", "_health_after_id", "_stats_after_id"):
                 aid = getattr(self, attr, None)
                 if aid is not None:
                     try:
