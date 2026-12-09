@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.13"
+APP_VERSION = "0.29.14"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1608,21 +1608,22 @@ def build_outbound(node: dict) -> dict:
         }
 
     if protocol in ("socks", "socks5", "socks4"):
-        users = []
+        addr = str(node.get("address") or node.get("server") or "").strip()
+        try:
+            port = int(node.get("port") or 1080)
+        except Exception:
+            port = 1080
+        if not addr:
+            raise ValueError("SOCKS 节点缺少地址")
         user = str(node.get("user") or node.get("username") or "").strip()
         password = str(node.get("password") or "").strip()
+        server = {"address": addr, "port": port}
         if user:
-            users.append({"user": user, "pass": password})
+            server["users"] = [{"user": user, "pass": password}]
         return {
             "tag": "proxy",
             "protocol": "socks",
-            "settings": {
-                "servers": [{
-                    "address": node.get("address") or "",
-                    "port": int(node.get("port") or 1080),
-                    "users": users,
-                }]
-            },
+            "settings": {"servers": [server]},
         }
 
     return None
@@ -1969,9 +1970,12 @@ class App(ctk.CTk):
 
         search_row = ctk.CTkFrame(left, fg_color="transparent")
         search_row.pack(fill="x", padx=8, pady=6)
-        self.filter_entry = ctk.CTkEntry(search_row, height=28, placeholder_text="搜索名称/地址/协议/备注/标签")
+        self.filter_entry = ctk.CTkEntry(search_row, height=28, placeholder_text="搜索名称/地址/协议/备注/标签（回车搜索）")
         self.filter_entry.pack(side="left", fill="x", expand=True)
-        self.filter_entry.bind("<KeyRelease>", lambda e: self.apply_node_filter())
+        self.filter_entry.bind("<Return>", lambda e: self.apply_node_filter())
+        self.filter_entry.bind("<KP_Enter>", lambda e: self.apply_node_filter())
+        self.filter_entry.bind("<Down>", lambda e: self._nav_nodes(1))
+        self.filter_entry.bind("<Up>", lambda e: self._nav_nodes(-1))
         self.filter_clear_btn = ctk.CTkButton(search_row, text="清除", width=56, height=28, command=self.clear_node_filter)
         self.filter_clear_btn.pack(side="left", padx=(6, 0))
 
@@ -7275,6 +7279,60 @@ class App(ctk.CTk):
                 out.append(n)
         return out
 
+    def _visible_node_items(self):
+        items = []
+        try:
+            nodes = self.filtered_nodes() if hasattr(self, "filtered_nodes") else list(self.nodes or [])
+        except Exception:
+            nodes = list(getattr(self, "nodes", None) or [])
+        for n in nodes:
+            if isinstance(n, dict):
+                items.append(n)
+        return items
+
+    def _nav_nodes(self, delta: int = 1):
+        try:
+            items = self._visible_node_items()
+            if not items:
+                return "break"
+            cur = getattr(self, "current_node", None)
+            idx = 0
+            if cur:
+                try:
+                    ck = node_key(cur)
+                    for i, n in enumerate(items):
+                        if node_key(n) == ck:
+                            idx = i
+                            break
+                except Exception:
+                    pass
+            idx = max(0, min(len(items) - 1, idx + int(delta)))
+            node = items[idx]
+            try:
+                self.current_node = node
+                self._pending_node = node
+            except Exception:
+                pass
+            try:
+                self.refresh_node_list(keep_selection=True)
+            except Exception:
+                pass
+            try:
+                if hasattr(self, "_focus_node_ui"):
+                    self._focus_node_ui(node)
+            except Exception:
+                pass
+            try:
+                lat = node.get("latency")
+                lat_s = f"{lat}ms" if isinstance(lat, int) and lat >= 0 else ""
+                if hasattr(self, "current_label") and self.current_label:
+                    self.current_label.configure(text=self._short_node_text(node, lat_s))
+            except Exception:
+                pass
+        except Exception:
+            pass
+        return "break"
+
     def apply_node_filter(self):
         self.filter_text = self.filter_entry.get() if hasattr(self, "filter_entry") else ""
         self.refresh_node_list(keep_selection=True)
@@ -11076,10 +11134,10 @@ class App(ctk.CTk):
                         ))
                     else:
                         self.after(0, lambda e=err: self.log(
-                            "警告：连通探测未通过：%s（将尝试自动切换节点）" % e
+                            "警告：连通探测未通过：%s（将自动切换下一低延迟节点）" % e
                         ))
                         try:
-                            self._failover_after_id = self.after(1200, self._auto_failover_next)
+                            self._failover_after_id = self.after(800, self._auto_failover_next)
                         except Exception:
                             pass
                     try:
