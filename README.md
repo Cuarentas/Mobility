@@ -6,6 +6,10 @@
 
 [![Release](https://img.shields.io/github/v/release/Cuarentas/Mobility?style=flat-square)](../../releases)
 [![Downloads](https://img.shields.io/github/downloads/Cuarentas/Mobility/latest/total?style=flat-square)](../../releases/latest)
+[![Stars](https://img.shields.io/github/stars/Cuarentas/Mobility?style=flat-square)](../../stargazers)
+[![Platform](https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square)](#)
+[![Core](https://img.shields.io/badge/core-Xray%20%7C%20sing--box%20%7C%20Mihomo%20%7C%20Hysteria-2ea44f?style=flat-square)](#)
+[![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
 解压即用 · Xray / sing-box / Mihomo / Hysteria · 订阅测速 · 系统代理 / TUN
 
