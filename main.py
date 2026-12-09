@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.18"
+APP_VERSION = "0.29.19"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1779,7 +1779,7 @@ class App(ctk.CTk):
         super().__init__()
 
         self.title("Mobility")
-        self.geometry("920x700")
+        self.geometry("1000x740")
         self.resizable(True, True)
         self.minsize(720, 560)
 
@@ -2110,7 +2110,8 @@ class App(ctk.CTk):
                       foreground=[("selected", "#FFFFFF")])
         except Exception:
             pass
-        self.group_bar = ctk.CTkScrollableFrame(left, height=36, orientation="horizontal")
+        # 分组栏：满宽后自动换到下一行（类似 v2rayN）
+        self.group_bar = ctk.CTkFrame(left, fg_color=("gray92", "gray22"), corner_radius=6)
         self.group_bar.pack(fill="x", padx=6, pady=(4, 0))
         self._group_bar_btns = {}
         self._selected_group_view = None
@@ -2119,13 +2120,13 @@ class App(ctk.CTk):
         cols = ("type", "name", "address", "port", "net", "group", "delay")
         self.node_tree = ttk.Treeview(
             tree_frame, columns=cols, show="tree headings", selectmode="browse",
-            style="Mobility.Treeview", height=12,
+            style="Mobility.Treeview", height=18,
         )
         self.node_tree.heading("#0", text="#", anchor="w")
         self.node_tree.column("#0", width=44, minwidth=36, stretch=False)
         for cid, text, w in [
-            ("type", "类型", 70), ("name", "别名", 150), ("address", "地址", 110),
-            ("port", "端口", 56), ("net", "传输", 60), ("group", "分组", 90), ("delay", "延迟", 60),
+            ("type", "类型", 72), ("name", "别名", 180), ("address", "地址", 130),
+            ("port", "端口", 58), ("net", "传输", 64), ("group", "分组", 120), ("delay", "延迟", 64),
         ]:
             self.node_tree.heading(cid, text=text, anchor="w")
             self.node_tree.column(cid, width=w, minwidth=40, stretch=True)
@@ -2529,50 +2530,42 @@ class App(ctk.CTk):
                 pass
 
     def _paint_node_buttons(self):
-        """只更新「上一次高亮 + 当前预选/确认」几个按钮，避免扫全表卡顿。"""
-        pend_key = None
+        """Treeview 高亮当前/预选节点。"""
+        tree = getattr(self, "node_tree", None)
+        if not tree:
+            return
+        node = None
         pn = getattr(self, "_pending_node", None)
-        if isinstance(pn, dict):
-            try:
-                pend_key = node_key(pn)
-            except Exception:
-                pend_key = None
-        cur_key = None
         cn = getattr(self, "current_node", None)
-        if isinstance(cn, dict):
+        if isinstance(pn, dict):
+            node = pn
+        elif isinstance(cn, dict):
+            node = cn
+        iid = None
+        if isinstance(node, dict):
             try:
-                cur_key = node_key(cn)
+                iid = (getattr(self, "_node_tree_iids", {}) or {}).get(node_key(node))
             except Exception:
-                cur_key = None
-        prev_keys = getattr(self, "_last_paint_keys", None) or set()
-        need = set()
-        if pend_key:
-            need.add(pend_key)
-        if cur_key:
-            need.add(cur_key)
-        need |= set(prev_keys)
-        metas = getattr(self, "_node_row_meta", None) or []
-        for meta in metas:
-            b = meta.get("btn")
-            n = meta.get("node")
-            if not b or not isinstance(n, dict):
-                continue
-            try:
-                k = node_key(n)
-            except Exception:
-                continue
-            if k not in need:
-                continue
-            try:
-                if pend_key and k == pend_key:
-                    b.configure(fg_color=("#2563EB", "#1D4ED8"), text_color="white")
-                elif cur_key and k == cur_key:
-                    b.configure(fg_color=("#EA580C", "#C2410C"), text_color="white")
-                else:
-                    b.configure(fg_color=("gray85", "gray25"), text_color=("gray10", "gray90"))
-            except Exception:
-                pass
-        self._last_paint_keys = set(x for x in (pend_key, cur_key) if x)
+                iid = None
+            if not iid:
+                # 回退扫描
+                try:
+                    for k, n in (getattr(self, "_tree_iid_node", {}) or {}).items():
+                        try:
+                            if node_key(n) == node_key(node):
+                                iid = k
+                                break
+                        except Exception:
+                            continue
+                except Exception:
+                    pass
+        try:
+            if iid and tree.exists(iid):
+                tree.selection_set(iid)
+                tree.focus(iid)
+                tree.see(iid)
+        except Exception:
+            pass
 
     def _node_context_menu(self, event, node):
         if not isinstance(node, dict):
@@ -7681,53 +7674,14 @@ class App(ctk.CTk):
         self._schedule_refresh_node_list(keep_selection=True, resort=False)
 
     def _scroll_to_node(self, node: dict):
-        """列表滚动到指定节点并尽量可见。"""
-        if not isinstance(node, dict):
-            return
         try:
-            k = node_key(node)
-        except Exception:
-            return
-        target = None
-        for meta in getattr(self, "_node_row_meta", None) or []:
-            n = meta.get("node")
-            b = meta.get("btn")
-            if not b or not isinstance(n, dict):
-                continue
-            try:
-                if node_key(n) == k:
-                    target = b
-                    break
-            except Exception:
-                continue
-        if not target:
-            return
-        try:
-            self.update_idletasks()
-            canvas = getattr(self.node_list, "_parent_canvas", None)
-            if canvas is None:
-                try:
-                    target.focus_set()
-                except Exception:
-                    pass
+            tree = getattr(self, "node_tree", None)
+            if not tree or not isinstance(node, dict):
                 return
-            # 使用 bbox 相对 canvas 定位
-            try:
-                canvas.update_idletasks()
-                y = target.winfo_y()
-                ch = max(1, int(canvas.winfo_height() or 1))
-                total = max(ch, int(self.node_list.winfo_reqheight() or ch))
-                frac = max(0.0, min(1.0, float(y) / float(total)))
-                canvas.yview_moveto(frac)
-            except Exception:
-                try:
-                    canvas.yview_moveto(0.0)
-                except Exception:
-                    pass
-            try:
-                target.focus_set()
-            except Exception:
-                pass
+            iid = (getattr(self, "_node_tree_iids", {}) or {}).get(node_key(node))
+            if iid and tree.exists(iid):
+                tree.see(iid)
+                tree.selection_set(iid)
         except Exception:
             pass
 
@@ -7990,16 +7944,27 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
-            def _short_gname(g: str) -> str:
+            def _short_gname(g: str, limit: int = 16) -> str:
                 s = str(g or "")
-                for pfx in ("在线：", "在线:", "本地：", "本地:", "单节点：", "单节点:", "收藏：", "收藏:"):
+                tag = ""
+                for pfx, tg in (
+                    ("在线：", "在线:"), ("在线:", "在线:"),
+                    ("本地：", "本地:"), ("本地:", "本地:"),
+                    ("单节点：", "单:"), ("单节点:", "单:"),
+                    ("收藏：", "藏:"), ("收藏:", "藏:"),
+                ):
                     if s.startswith(pfx):
+                        tag = tg
                         s = s[len(pfx):]
                         break
-                s = s.strip() or str(g)
-                if len(s) > 14:
-                    s = s[:12] + "…"
-                return s
+                s = (s or "").strip() or "未命名"
+                for suf in (".yaml", ".yml", ".txt", ".json"):
+                    if s.lower().endswith(suf):
+                        s = s[: -len(suf)]
+                room = max(4, limit - len(tag))
+                if len(s) > room:
+                    s = s[: room - 1] + "…"
+                return tag + s
 
             def _delay_text(n):
                 lat = n.get("latency")
@@ -8023,21 +7988,40 @@ class App(ctk.CTk):
                     if order and sel not in order:
                         sel = order[0]
                         self._selected_group_view = sel
-                    for g in order:
+                    # 按可用宽度计算每行列数，超出换行
+                    try:
+                        bar.update_idletasks()
+                        bw = int(bar.winfo_width() or 0)
+                    except Exception:
+                        bw = 0
+                    if bw < 120:
+                        try:
+                            bw = int(self.winfo_width() or 800) - 280
+                        except Exception:
+                            bw = 600
+                    btn_w = 100
+                    cols = max(1, min(12, bw // btn_w))
+                    for idx, g in enumerate(order):
                         cnt = len(groups.get(g, []))
                         active = (g == sel)
                         b = ctk.CTkButton(
                             bar,
                             text="%s(%d)" % (_short_gname(g), cnt),
-                            width=90,
+                            width=92,
                             height=28,
                             fg_color=("#F59E0B", "#D97706") if active else ("gray75", "gray30"),
                             text_color=("white", "white") if active else ("gray10", "gray90"),
                             font=("Microsoft YaHei UI", 11),
                             command=lambda name=g: self._select_group_view(name),
                         )
-                        b.pack(side="left", padx=3, pady=2)
+                        r, c = divmod(idx, cols)
+                        b.grid(row=r, column=c, padx=3, pady=3, sticky="w")
                         self._group_bar_btns[g] = b
+                    for c in range(cols):
+                        try:
+                            bar.grid_columnconfigure(c, weight=0)
+                        except Exception:
+                            pass
             except Exception:
                 pass
 
@@ -9021,14 +9005,24 @@ class App(ctk.CTk):
             return
         self.current_node = best
         try:
-            self._manual_node_lock = False  # 测速自动优选，允许后续故障转移
+            self._manual_node_lock = False
             self._failover_tried = set()
         except Exception:
             pass
         self._selected_label = best.get("_label") or best.get("name")
         self._pending_node = best
         self._pending_label = self._selected_label
-        self._pending_key = node_key(best)
+        try:
+            self._pending_key = node_key(best)
+        except Exception:
+            self._pending_key = None
+        try:
+            bg = (best.get("_group") or best.get("group") or "").strip()
+            if bg:
+                self._selected_group_view = bg
+                self._active_test_group = bg
+        except Exception:
+            pass
         g = (best.get("_group") or best.get("group") or "").strip()
         gtxt = f"，分组：{g}" if g else ""
         self.log(f"已选择最低延迟：{best['name']} ({best['latency']}ms){gtxt}")
@@ -11194,39 +11188,10 @@ class App(ctk.CTk):
             self._switching_node = False
 
     def _paint_node_selection_only(self):
-        """只更新节点按钮选中色，不重建列表。"""
         try:
-            cur = self.current_node
-            cur_k = node_key(cur) if cur else None
-        except Exception:
-            cur_k = None
-        metas = getattr(self, "_node_row_meta", None) or getattr(self, "_node_btn_meta", None) or []
-        for item in metas:
-            try:
-                if isinstance(item, dict):
-                    btn = item.get("btn")
-                    n = item.get("node")
-                else:
-                    btn, n = item, None
-                if not btn:
-                    continue
-                selected = False
-                if n is not None and cur_k is not None:
-                    try:
-                        selected = node_key(n) == cur_k
-                    except Exception:
-                        selected = n is cur
-                btn.configure(
-                    fg_color=("#2563EB", "#1D4ED8") if selected else ("gray85", "gray25"),
-                    text_color=("white", "white") if selected else ("gray10", "gray90"),
-                )
-            except Exception:
-                continue
-        try:
-            self._paint_group_headers()
+            self._paint_node_buttons()
         except Exception:
             pass
-
 
     def _auto_failover_next(self):
         """探测失败后切换到同组下一低延迟节点。"""
