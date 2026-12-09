@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.15"
+APP_VERSION = "0.29.16"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1258,6 +1258,118 @@ def parse_nodes_any(text: str) -> list:
     return nodes
 
 
+
+def http_delay_through_proxy(http_port: int, timeout: float = 5.0):
+    """经本地 HTTP 代理访问 generate_204，返回毫秒。"""
+    import time
+    import urllib.request
+    url = "http://www.gstatic.com/generate_204"
+    proxy = "http://127.0.0.1:%d" % int(http_port)
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+    )
+    opener.addheaders = [("User-Agent", "Mozilla/5.0 MobilityDelay")]
+    t0 = time.perf_counter()
+    try:
+        with opener.open(url, timeout=timeout) as resp:
+            code = getattr(resp, "status", None) or resp.getcode()
+            if code is not None and int(code) >= 500:
+                return None
+        return max(1, int((time.perf_counter() - t0) * 1000))
+    except Exception:
+        return None
+
+
+def batch_real_delay_test(nodes, xray_path, work_dir, timeout=5.0, log_fn=None):
+    """单次启动 Xray，多入站测真实 HTTP 延迟。返回 {batch_index: ms}。"""
+    import json, os, subprocess, time
+    from pathlib import Path
+    results = {}
+    if not nodes:
+        return results
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    inbounds, outbounds, rules = [], [], []
+    outbounds.append({"tag": "direct", "protocol": "freedom"})
+    outbounds.append({"tag": "block", "protocol": "blackhole"})
+    port_base = 29100
+    index_map = []
+    for i, n in enumerate(nodes):
+        try:
+            ob = build_outbound(n)
+            if not ob:
+                results[i] = None
+                continue
+            tag = "ob%d" % i
+            ob["tag"] = tag
+            outbounds.append(ob)
+            port = port_base + i
+            inbounds.append({
+                "tag": "in%d" % i,
+                "port": port,
+                "listen": "127.0.0.1",
+                "protocol": "http",
+                "settings": {},
+            })
+            rules.append({"type": "field", "inboundTag": ["in%d" % i], "outboundTag": tag})
+            index_map.append((i, port))
+        except Exception:
+            results[i] = None
+    if not index_map:
+        return results
+    cfg = {
+        "log": {"loglevel": "error"},
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "routing": {"domainStrategy": "AsIs", "rules": rules},
+    }
+    cfg_path = work_dir / ("delay_test_%d.json" % os.getpid())
+    try:
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        return results
+    creationflags = 0
+    try:
+        if os.name == "nt":
+            creationflags = subprocess.CREATE_NO_WINDOW
+    except Exception:
+        pass
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            [str(xray_path), "run", "-c", str(cfg_path)],
+            cwd=str(Path(xray_path).parent),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
+        )
+        time.sleep(0.5)
+        if proc.poll() is not None:
+            return results
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        def _one(item):
+            idx, port = item
+            return idx, http_delay_through_proxy(port, timeout=timeout)
+        with ThreadPoolExecutor(max_workers=min(32, len(index_map))) as ex:
+            for fut in as_completed([ex.submit(_one, it) for it in index_map]):
+                try:
+                    idx, ms = fut.result()
+                    results[idx] = ms
+                except Exception:
+                    pass
+    finally:
+        try:
+            if proc and proc.poll() is None:
+                proc.kill()
+        except Exception:
+            pass
+        try:
+            cfg_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+    return results
+
+
 def tcp_ping(host: str, port: int, timeout: float = TEST_TIMEOUT) -> int | None:
     """TCP 连通性测速。Hy2/TUIC 以 UDP 为主，TCP 超时不代表节点一定不可用。"""
     try:
@@ -1667,7 +1779,7 @@ class App(ctk.CTk):
         super().__init__()
 
         self.title("Mobility")
-        self.geometry("780x640")
+        self.geometry("1100x720")
         self.resizable(True, True)
         self.minsize(720, 560)
 
@@ -1983,7 +2095,13 @@ class App(ctk.CTk):
                                              text_color=("gray40", "gray60"))
         self.node_count_label.pack(anchor="w", padx=10)
 
-        self.node_list = ctk.CTkScrollableFrame(left, height=280)
+        self.node_header = ctk.CTkFrame(left, fg_color=("gray80", "gray30"), height=28)
+        self.node_header.pack(fill="x", padx=6, pady=(4, 0))
+        self.node_header.pack_propagate(False)
+        for text, w in [("#", 36), ("类型", 64), ("别名", 150), ("地址", 100), ("端口", 52), ("传输", 52), ("分组", 86), ("延迟", 56)]:
+            ctk.CTkLabel(self.node_header, text=text, width=w, height=28, anchor="w",
+                         font=("Microsoft YaHei UI", 11, "bold")).pack(side="left", padx=2)
+        self.node_list = ctk.CTkScrollableFrame(left, height=320)
         self.node_list.pack(fill="both", expand=True, padx=6, pady=(0, 8))
         try:
             left.pack_propagate(True)
@@ -7831,20 +7949,17 @@ class App(ctk.CTk):
                 ]
                 # 整行可点选：底层按钮铺满，上层标签展示列
                 btn = ctk.CTkButton(
-                    row, text="", anchor="w", height=28,
+                    row, text="", width=16, height=28,
                     fg_color="transparent", hover_color=("#93C5FD", "#1E3A8A"),
                 )
-                btn.place(relx=0, rely=0, relwidth=1, relheight=1)
-                x = 4
                 for text_c, w in cols:
                     lab = ctk.CTkLabel(
-                        row, text=text_c, width=w, anchor="w",
+                        row, text=text_c, width=w, height=28, anchor="w",
                         font=("Microsoft YaHei UI", 11),
                     )
-                    lab.place(x=x, y=2, width=w, height=24)
-                    x += w + 4
+                    lab.pack(side="left", padx=2)
                     try:
-                        lab.bind("<Button-1>", lambda e, node=n, b=btn: self.on_node_button_click(node, b))
+                        lab.bind("<Button-1>", lambda e, node=n: self.on_node_button_click(node, None))
                         lab.bind("<Button-3>", lambda e, node=n: self._node_context_menu(e, node))
                     except Exception:
                         pass
@@ -8600,35 +8715,49 @@ class App(ctk.CTk):
             chosen = TEST_WORKERS_DEFAULT
         workers = min(chosen, max(1, total))
         timeout = float(getattr(self, "test_timeout", DEFAULT_TEST_TIMEOUT) or DEFAULT_TEST_TIMEOUT)
-        self.log(f"开始并行测速：{total} 个节点，并发 {workers}，超时 {timeout}s")
+        self.log(f"开始真实延迟测速（经核心 HTTP，接近 v2rayN）：{total} 个节点，批大小 {workers}，超时 {timeout}s")
 
         t_start = time.perf_counter()
-
-        def _one(pair):
-            i, node = pair
-            ms = tcp_ping(node["address"], int(node["port"]), timeout=timeout)
-            return i, ms
-
         ok = 0
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            futs = [ex.submit(_one, p) for p in targets]
-            done = 0
-            for fut in as_completed(futs):
-                i, ms = fut.result()
-                done += 1
+        done = 0
+        # 分批：每批启动一次临时 Xray，多入站测真实延迟
+        xray_path = str(Path(self.core_dir) / "xray.exe")
+        if not Path(xray_path).exists():
+            xray_path = str(Path(self.core_dir) / "xray")
+        work = Path(self.core_dir) / "delay_test"
+        batch_size = max(4, min(int(workers), 24))
+        for off in range(0, total, batch_size):
+            batch = targets[off:off + batch_size]
+            nodes_batch = [n for _, n in batch]
+            try:
+                res = batch_real_delay_test(
+                    nodes_batch, xray_path, work, timeout=timeout,
+                    log_fn=lambda m: None,
+                )
+            except Exception as e:
+                self.log("批测速异常：%s" % e)
+                res = {}
+            for bi, (gi, node) in enumerate(batch):
+                ms = res.get(bi)
                 if ms is None:
-                    self.nodes[i]["latency"] = -1
+                    # 回退 TCP，避免全空
+                    try:
+                        ms = tcp_ping(node.get("address"), int(node.get("port") or 0), timeout=min(timeout, 3.0))
+                    except Exception:
+                        ms = None
+                if ms is None:
+                    self.nodes[gi]["latency"] = -1
                 else:
-                    self.nodes[i]["latency"] = ms
+                    self.nodes[gi]["latency"] = int(ms)
                     ok += 1
-                if done % max(1, total // 5) == 0 or done == total:
-                    self.log(f"  进度 {done}/{total} ...")
+                done += 1
+            self.log(f"  进度 {done}/{total} ...")
 
         elapsed = time.perf_counter() - t_start
         self.log(f"测速完成：成功 {ok}/{total}，耗时 {elapsed:.1f}s")
         # 测速后按延迟排序（拖拽后的顺序仅在未重新测速时保留）
         if ok < total:
-            self.log("提示：TCP 测速超时≠节点不可用；Hysteria2/TUIC 以 UDP 为主，请用对应核心实际连接验证")
+            self.log("提示：延迟为经核心访问 generate_204 的真实 HTTP 耗时；失败时回退 TCP；Hy2/TUIC 请用对应核心验证")
 
         ranked = sorted(
             [n for n in self.nodes if isinstance(n.get("latency"), int) and n["latency"] >= 0],
