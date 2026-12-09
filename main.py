@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.12"
+APP_VERSION = "0.29.13"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -8443,6 +8443,11 @@ class App(ctk.CTk):
     def test_all(self, only_filtered: bool = False, only_group: str | None = None):
 
         self.is_testing = True
+        # 用户重新测速：解除手动选节点锁定，允许测速后自动优选/故障转移
+        try:
+            self._manual_node_lock = False
+        except Exception:
+            pass
 
         # 建立待测列表：(全局 index, node)
         if only_filtered:
@@ -10932,7 +10937,7 @@ class App(ctk.CTk):
 
             def _do():
                 try:
-                    self._manual_node_lock = False
+                    # 保留用户手动锁定状态；自动切换不应解除手动选择
                     ok = self.switch_to_node(nxt, reason="自动切换", keep_proxy=True, quiet=True)
                     if ok and not getattr(self, "_halt_actions", False):
                         try:
@@ -11065,13 +11070,18 @@ class App(ctk.CTk):
                     self.after(0, lambda c=code: self.log("代理连通探测：OK (%s)" % c))
                 else:
                     err = str(last_err)[:140] if last_err else "unknown"
-                    self.after(0, lambda e=err: self.log(
-                        "警告：连通探测未通过：%s（将尝试自动切换节点）" % e
-                    ))
-                    try:
-                        self._failover_after_id = self.after(1200, self._auto_failover_next)
-                    except Exception:
-                        pass
+                    if getattr(self, "_manual_node_lock", False):
+                        self.after(0, lambda e=err: self.log(
+                            "警告：连通探测未通过：%s（已手动选节点，不自动切换）" % e
+                        ))
+                    else:
+                        self.after(0, lambda e=err: self.log(
+                            "警告：连通探测未通过：%s（将尝试自动切换节点）" % e
+                        ))
+                        try:
+                            self._failover_after_id = self.after(1200, self._auto_failover_next)
+                        except Exception:
+                            pass
                     try:
                         # 核心原始日志只追加到文件，不刷界面
                         ep = Path(getattr(self, "logs_dir", self.core_dir)) / "xray-error.log"
