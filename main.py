@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.14"
+APP_VERSION = "0.29.15"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -7800,14 +7800,54 @@ class App(ctk.CTk):
                     blob = f"{n.get('name','')} {n.get('address','')} {n.get('protocol','')} {n.get('_group','')}".lower()
                     if kw not in blob:
                         continue
-                row = ctk.CTkFrame(self.node_list, fg_color="transparent")
+                row = ctk.CTkFrame(self.node_list, fg_color=("gray90", "gray22"), height=30, corner_radius=4)
                 row.pack(fill="x", pady=1, padx=2)
+                row.pack_propagate(False)
+                proto = str(n.get("protocol") or "").upper() or "-"
+                addr = str(n.get("address") or "")[:22]
+                try:
+                    port_s = str(int(n.get("port") or 0) or "")
+                except Exception:
+                    port_s = str(n.get("port") or "")
+                net = str(n.get("network") or n.get("type") or "-")[:8]
+                grp = str(n.get("_group") or n.get("group") or "")[:12]
+                lat = n.get("latency")
+                if isinstance(lat, int) and lat >= 0:
+                    lat_s = "%sms" % lat
+                elif lat == -1:
+                    lat_s = "超时"
+                else:
+                    lat_s = "-"
+                alias = str(n.get("name") or lb or "")[:20]
+                cols = [
+                    (str(shown + 1), 36),
+                    (proto[:8], 64),
+                    (alias, 160),
+                    (addr, 110),
+                    (port_s, 52),
+                    (net, 56),
+                    (grp, 90),
+                    (lat_s, 56),
+                ]
+                # 整行可点选：底层按钮铺满，上层标签展示列
                 btn = ctk.CTkButton(
-                    row, text=lb, anchor="w", height=30,
-                    fg_color=("gray85", "gray25"), text_color=("gray10", "gray90"),
-                    hover_color=("#93C5FD", "#1E3A8A"), font=("Microsoft YaHei UI", 12),
+                    row, text="", anchor="w", height=28,
+                    fg_color="transparent", hover_color=("#93C5FD", "#1E3A8A"),
                 )
-                btn.pack(side="left", fill="x", expand=True)
+                btn.place(relx=0, rely=0, relwidth=1, relheight=1)
+                x = 4
+                for text_c, w in cols:
+                    lab = ctk.CTkLabel(
+                        row, text=text_c, width=w, anchor="w",
+                        font=("Microsoft YaHei UI", 11),
+                    )
+                    lab.place(x=x, y=2, width=w, height=24)
+                    x += w + 4
+                    try:
+                        lab.bind("<Button-1>", lambda e, node=n, b=btn: self.on_node_button_click(node, b))
+                        lab.bind("<Button-3>", lambda e, node=n: self._node_context_menu(e, node))
+                    except Exception:
+                        pass
                 btn.configure(command=lambda node=n, b=btn: self.on_node_button_click(node, b))
                 btn.bind("<ButtonPress-1>", lambda e, node=n, b=btn: self._node_drag_start(e, node, b))
                 btn.bind("<B1-Motion>", lambda e, node=n, b=btn: self._node_drag_motion(e, node, b))
