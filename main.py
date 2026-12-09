@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.19"
+APP_VERSION = "0.29.20"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -703,6 +703,7 @@ def parse_socks(link: str) -> dict | None:
             "address": host,
             "port": port,
             "user": user or q.get("user") or q.get("username") or "",
+            "username": user or q.get("user") or q.get("username") or "",
             "password": password or q.get("pass") or q.get("password") or "",
             "version": version,
             "udp": str(q.get("udp", "true")).lower() not in ("0", "false", "no"),
@@ -945,6 +946,33 @@ def parse_clash_proxies(text: str) -> list:
         if "type:" not in block and "type :" not in block:
             continue
         fields = {}
+        try:
+            compact = " ".join(block.split())
+            if "{" in compact and "}" in compact:
+                inner = compact[compact.find("{") + 1 : compact.rfind("}")]
+                parts, buf, depth = [], [], 0
+                for ch in inner:
+                    if ch == "[":
+                        depth += 1
+                    elif ch == "]":
+                        depth = max(0, depth - 1)
+                    if ch == "," and depth == 0:
+                        parts.append("".join(buf)); buf = []
+                    else:
+                        buf.append(ch)
+                if buf:
+                    parts.append("".join(buf))
+                for part in parts:
+                    part = part.strip()
+                    if ":" not in part:
+                        continue
+                    k, v = part.split(":", 1)
+                    k = k.strip().strip("'\"").lower()
+                    v = _safe_yaml_unquote(v.strip())
+                    if k:
+                        fields[k] = v
+        except Exception:
+            pass
         for line in block.splitlines():
             raw = line.rstrip()
             if not raw.strip() or raw.strip().startswith("#"):
@@ -953,12 +981,13 @@ def parse_clash_proxies(text: str) -> list:
             line = raw.strip()
             if line.startswith("- "):
                 line = line[2:].strip()
+            if line.startswith("{") and "}" in line:
+                continue
             if ":" not in line:
                 continue
             k, v = line.split(":", 1)
             k = k.strip().lower()
             v = _safe_yaml_unquote(v.strip())
-            # 简单数组 dns: [ a, b ]
             if v.startswith("[") and v.endswith("]"):
                 v = v[1:-1]
             if k:
@@ -1003,13 +1032,16 @@ def parse_clash_proxies(text: str) -> list:
                     "method": fields.get("cipher") or fields.get("method") or "aes-256-gcm",
                     "password": fields.get("password") or ""}
         elif typ in ("socks", "socks5", "socks4"):
+            _su = fields.get("username") or fields.get("user") or ""
+            _sp = fields.get("password") or fields.get("pass") or ""
             node = {
                 "protocol": "socks",
                 "name": name,
                 "address": server,
                 "port": port_i,
-                "user": fields.get("username") or fields.get("user") or "",
-                "password": fields.get("password") or fields.get("pass") or "",
+                "user": _su,
+                "username": _su,
+                "password": _sp,
                 "version": "4" if typ == "socks4" else "5",
                 "udp": str(fields.get("udp", True)).lower() not in ("false", "0", "no"),
             }
@@ -2669,7 +2701,8 @@ class App(ctk.CTk):
         box.pack(fill="both", expand=True, padx=12, pady=12)
         keys = [
             ("名称", "name"), ("协议", "protocol"), ("地址", "address"), ("端口", "port"),
-            ("UUID/密码", "uuid"), ("密码", "password"), ("加密", "encryption"),
+            ("用户名", "user"), ("用户名", "username"), ("UUID/密码", "uuid"), ("密码", "password"),
+            ("加密", "encryption"),
             ("传输", "network"), ("安全", "security"), ("TLS", "tls"),
             ("SNI", "sni"), ("Host", "host"),
             ("路径", "path"), ("指纹", "fp"), ("flow", "flow"), ("pbk", "pbk"), ("sid", "sid"),
@@ -3298,24 +3331,25 @@ class App(ctk.CTk):
                 ("更新当前订阅", self.refresh_current_sub_thread),
                 ("删除所选分组", self.remove_subscription),
                 ("删除所有订阅", self.remove_all_subscriptions),
-                ("重命名当前订阅", self.rename_subscription),
                 ("更新全部订阅", self.refresh_all_subs_thread),
             ],
             getattr(self, "sub_menu_btn", None),
         )
 
-    def rename_node_group_dialog(self):
-        """重命名当前选中节点所在分组（支持本地/在线）。"""
-        node = getattr(self, "current_node", None) or getattr(self, "_pending_node", None)
-        if not node:
-            for n in (self.nodes or []):
-                if isinstance(n, dict):
-                    node = n
-                    break
-        if not node:
-            self.log("请先选中一个节点再重命名分组")
-            return
-        old_g = (node.get("_group") or node.get("group") or "").strip() or "未分组"
+    def rename_node_group_dialog(self, preset=None):
+        """重命名分组（分组栏右键或节点工具）。"""
+        old_g = (preset or "").strip() if preset else ""
+        if not old_g:
+            node = getattr(self, "current_node", None) or getattr(self, "_pending_node", None)
+            if not node:
+                for n in (self.nodes or []):
+                    if isinstance(n, dict):
+                        node = n
+                        break
+            if not node:
+                self.log("请先选中一个节点或右键分组按钮再重命名")
+                return
+            old_g = (node.get("_group") or node.get("group") or "").strip() or "未分组"
         try:
             import tkinter.simpledialog as simpledialog
             base = old_g
@@ -3348,6 +3382,10 @@ class App(ctk.CTk):
         self.group_nodes_by_sub = True
         self.refresh_node_list(keep_selection=True)
         self.save_settings()
+        if getattr(self, "_selected_group_view", None) == old_g:
+            self._selected_group_view = new_g
+        if getattr(self, "_active_test_group", None) == old_g:
+            self._active_test_group = new_g
         self.log("分组已改名：%s → %s（%s 个节点）" % (old_g, new_g, cnt))
 
     def open_node_menu(self):
@@ -7569,6 +7607,12 @@ class App(ctk.CTk):
     def apply_node_filter(self):
         self.filter_text = self.filter_entry.get() if hasattr(self, "filter_entry") else ""
         self.refresh_node_list(keep_selection=True)
+        try:
+            if hasattr(self, "filter_entry"):
+                self.filter_entry.delete(0, "end")
+            self.filter_text = ""
+        except Exception:
+            pass
 
     def clear_node_filter(self):
         if hasattr(self, "filter_entry"):
@@ -8014,6 +8058,10 @@ class App(ctk.CTk):
                             font=("Microsoft YaHei UI", 11),
                             command=lambda name=g: self._select_group_view(name),
                         )
+                        try:
+                            b.bind("<Button-3>", lambda e, name=g: self.rename_node_group_dialog(preset=name))
+                        except Exception:
+                            pass
                         r, c = divmod(idx, cols)
                         b.grid(row=r, column=c, padx=3, pady=3, sticky="w")
                         self._group_bar_btns[g] = b
@@ -8122,6 +8170,12 @@ class App(ctk.CTk):
         try:
             self._selected_group_view = name
             self._active_test_group = name
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "filter_entry"):
+                self.filter_entry.delete(0, "end")
+            self.filter_text = ""
         except Exception:
             pass
         try:
@@ -8380,6 +8434,8 @@ class App(ctk.CTk):
         self.log("已清空全部订阅与节点：订阅 %s 个，节点 %s 个" % (n_sub, n_nodes))
 
     def rename_subscription(self):
+        self.log("请在节点区分组按钮上右键改名")
+        return
         name = self.sub_select.get() if hasattr(self, "sub_select") else ""
         if not name or name == "（无订阅）":
             self.log("请先选择要改名的订阅")
