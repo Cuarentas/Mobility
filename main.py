@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.1"
+APP_VERSION = "0.29.12"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -8822,10 +8822,12 @@ class App(ctk.CTk):
             rules.append({"type": "field", "outboundTag": "proxy", "network": "tcp,udp"})
             return rules
 
-        # 规则模式：国内直连，国外代理（末条明确走 proxy，避免默认出站歧义）
+        # 规则模式：国内直连，国外代理
+        # 屏蔽 443/UDP，迫使浏览器走 TCP（减轻 YouTube QUIC 经代理极慢/白屏）
         rules.extend([
             {"type": "field", "outboundTag": "direct", "ip": ["geoip:private"]},
             {"type": "field", "outboundTag": "direct", "domain": ["geosite:private"]},
+            {"type": "field", "outboundTag": "block", "port": "443", "network": "udp"},
             {"type": "field", "outboundTag": "direct", "ip": ["geoip:cn"]},
             {"type": "field", "outboundTag": "direct", "domain": ["geosite:cn"]},
             {"type": "field", "outboundTag": "proxy", "network": "tcp,udp"},
@@ -8896,24 +8898,48 @@ class App(ctk.CTk):
                     "listen": listen_ip,
                     "protocol": "socks",
                     "settings": {"udp": True},
-                    "sniffing": {"enabled": True, "destOverride": ["http", "tls"]},
+                    "sniffing": {"enabled": True, "routeOnly": False, "destOverride": ["http", "tls", "quic"]},
                 },
                 {
                     "tag": "http",
                     "port": http_port,
                     "listen": listen_ip,
                     "protocol": "http",
-                    "sniffing": {"enabled": True, "destOverride": ["http", "tls"]},
+                    "sniffing": {"enabled": True, "routeOnly": False, "destOverride": ["http", "tls", "quic"]},
                 },
             ],
             "outbounds": outbounds,
             "routing": {
-                "domainStrategy": "IPIfNonMatch",
+                "domainStrategy": "AsIs",
                 "rules": self.build_routing_rules(),
             },
         }
         if dns_servers:
-            config["dns"] = {"servers": dns_servers}
+            # 简单列表（兼容旧预设）
+            config["dns"] = {"servers": dns_servers, "queryStrategy": "UseIPv4"}
+        else:
+            # 默认分流 DNS：国外域名走 1.1.1.1，国内走阿里，避免污染导致 Google/YouTube 极慢
+            config["dns"] = {
+                "queryStrategy": "UseIPv4",
+                "servers": [
+                    {
+                        "address": "1.1.1.1",
+                        "domains": ["geosite:geolocation-!cn"],
+                        "expectIPs": ["geoip:!cn"],
+                    },
+                    {
+                        "address": "8.8.8.8",
+                        "domains": ["geosite:geolocation-!cn"],
+                    },
+                    {
+                        "address": "223.5.5.5",
+                        "domains": ["geosite:cn"],
+                        "expectIPs": ["geoip:cn"],
+                    },
+                    "223.5.5.5",
+                    "1.1.1.1",
+                ],
+            }
 
 
 
