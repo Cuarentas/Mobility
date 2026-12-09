@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.17"
+APP_VERSION = "0.29.18"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2110,6 +2110,10 @@ class App(ctk.CTk):
                       foreground=[("selected", "#FFFFFF")])
         except Exception:
             pass
+        self.group_bar = ctk.CTkScrollableFrame(left, height=36, orientation="horizontal")
+        self.group_bar.pack(fill="x", padx=6, pady=(4, 0))
+        self._group_bar_btns = {}
+        self._selected_group_view = None
         tree_frame = ctk.CTkFrame(left, fg_color="transparent")
         tree_frame.pack(fill="both", expand=True, padx=6, pady=(4, 8))
         cols = ("type", "name", "address", "port", "net", "group", "delay")
@@ -2484,16 +2488,15 @@ class App(ctk.CTk):
             pass
 
     def clear_node_list_ui(self):
-        for w in getattr(self, "_node_buttons", []) or []:
-            try:
-                w.destroy()
-            except Exception:
-                pass
         self._node_buttons = []
-        # 清空 scrollable 内残留
+        self._node_row_meta = []
+        self._group_header_meta = []
+        self._node_tree_iids = {}
+        # 只清空行，绝不销毁 Treeview 本体（否则表头/选择全丢）
         try:
-            for child in self.node_list.winfo_children():
-                child.destroy()
+            tree = getattr(self, "node_tree", None)
+            if tree is not None:
+                tree.delete(*tree.get_children())
         except Exception:
             pass
 
@@ -7976,133 +7979,151 @@ class App(ctk.CTk):
                 for n in self.nodes:
                     display.append(("node", n))
 
-            for kind, payload in display:
-                if kind == "group":
-                    g = payload
+            # ---- 分组栏（短名）+ 当前组节点表（Treeview 表头常驻）----
+            tree = getattr(self, "node_tree", None)
+            if tree is None:
+                return
+            self._tree_iid_node = {}
+            self._node_tree_iids = {}
+            try:
+                tree.delete(*tree.get_children())
+            except Exception:
+                pass
+
+            def _short_gname(g: str) -> str:
+                s = str(g or "")
+                for pfx in ("在线：", "在线:", "本地：", "本地:", "单节点：", "单节点:", "收藏：", "收藏:"):
+                    if s.startswith(pfx):
+                        s = s[len(pfx):]
+                        break
+                s = s.strip() or str(g)
+                if len(s) > 14:
+                    s = s[:12] + "…"
+                return s
+
+            def _delay_text(n):
+                lat = n.get("latency")
+                if isinstance(lat, int) and lat >= 0:
+                    return "%sms" % lat
+                if lat == -1:
+                    return "超时"
+                return "-"
+
+            # 分组栏
+            try:
+                bar = getattr(self, "group_bar", None)
+                if bar is not None:
+                    for ch in list(bar.winfo_children()):
+                        try:
+                            ch.destroy()
+                        except Exception:
+                            pass
+                    self._group_bar_btns = {}
+                    sel = getattr(self, "_selected_group_view", None)
+                    if order and sel not in order:
+                        sel = order[0]
+                        self._selected_group_view = sel
+                    for g in order:
+                        cnt = len(groups.get(g, []))
+                        active = (g == sel)
+                        b = ctk.CTkButton(
+                            bar,
+                            text="%s(%d)" % (_short_gname(g), cnt),
+                            width=90,
+                            height=28,
+                            fg_color=("#F59E0B", "#D97706") if active else ("gray75", "gray30"),
+                            text_color=("white", "white") if active else ("gray10", "gray90"),
+                            font=("Microsoft YaHei UI", 11),
+                            command=lambda name=g: self._select_group_view(name),
+                        )
+                        b.pack(side="left", padx=3, pady=2)
+                        self._group_bar_btns[g] = b
+            except Exception:
+                pass
+
+            sel = getattr(self, "_selected_group_view", None)
+            if sel and sel in groups:
+                node_list = list(groups.get(sel) or [])
+            elif order:
+                sel = order[0]
+                self._selected_group_view = sel
+                node_list = list(groups.get(sel) or [])
+            else:
+                node_list = list(self.nodes or [])
+
+            if resort or True:
+                def _lk(n):
+                    lat = n.get("latency")
+                    if lat is None:
+                        return (2, 999999)
                     try:
-                        g_norm = normalize_group_name(g, local=g.startswith("本地")) or g
+                        v = int(lat)
                     except Exception:
-                        g_norm = g
-                    is_collapsed = (g in collapsed) or (g_norm in collapsed)
-                    mark = "▸" if is_collapsed else "▾"
-                    cnt = len(groups.get(g, []))
-                    is_active = (getattr(self, "_active_test_group", None) or "") == g
-                    row_g = ctk.CTkFrame(self.node_list, fg_color="transparent")
-                    row_g.pack(fill="x", padx=4, pady=(6, 1))
-                    # 左侧三角形：仅负责折叠/展开
-                    tri = ctk.CTkButton(
-                        row_g,
-                        text=mark,
-                        width=36,
-                        height=30,
-                        fg_color="transparent",
-                        text_color=("#2563EB", "#93C5FD"),
-                        hover_color=("gray90", "gray25"),
-                        font=("Microsoft YaHei UI", 16, "bold"),
-                        command=lambda name=g: self._toggle_group_collapse(name),
-                    )
-                    tri.pack(side="left", padx=(0, 2))
-                    try:
-                        tri.bind("<Button-1>", lambda e, name=g: (self._toggle_group_collapse(name), "break")[1], add="+")
-                    except Exception:
-                        pass
-                    # 右侧标题：选中测速分组
-                    hdr = ctk.CTkButton(
-                        row_g,
-                        text=f"{g}  ({cnt})",
-                        anchor="w",
-                        height=28,
-                        fg_color=("#F59E0B", "#D97706") if is_active else "transparent",
-                        text_color=("white", "white") if is_active else ("#2563EB", "#93C5FD"),
-                        hover_color=("#FBBF24", "#B45309") if is_active else ("gray90", "gray25"),
-                        font=("Microsoft YaHei UI", 12, "bold"),
-                        command=lambda name=g: self._on_group_header_click(name),
-                    )
-                    try:
-                        hdr.bind("<Button-3>", lambda e, name=g: self._group_context_menu(e, name))
-                    except Exception:
-                        pass
-                    hdr.pack(side="left", fill="x", expand=True)
-                    if not hasattr(self, "_group_header_meta") or self._group_header_meta is None:
-                        self._group_header_meta = []
-                    self._group_header_meta.append({"name": g, "btn": hdr, "tri": tri})
-                    continue
-                n = payload
+                        return (2, 999999)
+                    if v < 0:
+                        return (1, 999999)
+                    return (0, v)
+                try:
+                    node_list = sorted(node_list, key=_lk)
+                except Exception:
+                    pass
+
+            seq = 0
+            for n in node_list:
                 try:
                     lb = node_label(n)
                 except Exception:
                     lb = n.get("name") or "节点"
                 n["_label"] = lb
                 if kw:
-                    blob = f"{n.get('name','')} {n.get('address','')} {n.get('protocol','')} {n.get('_group','')}".lower()
+                    blob = ("%s %s %s %s" % (
+                        n.get("name", ""), n.get("address", ""),
+                        n.get("protocol", ""), n.get("_group", ""),
+                    )).lower()
                     if kw not in blob:
                         continue
-                row = ctk.CTkFrame(self.node_list, fg_color=("gray90", "gray22"), height=30, corner_radius=4)
-                row.pack(fill="x", pady=1, padx=2)
-                row.pack_propagate(False)
+                seq += 1
                 proto = str(n.get("protocol") or "").upper() or "-"
-                addr = str(n.get("address") or "")[:22]
+                addr = str(n.get("address") or "")
                 try:
                     port_s = str(int(n.get("port") or 0) or "")
                 except Exception:
                     port_s = str(n.get("port") or "")
-                net = str(n.get("network") or n.get("type") or "-")[:8]
-                grp = str(n.get("_group") or n.get("group") or "")[:12]
-                lat = n.get("latency")
-                if isinstance(lat, int) and lat >= 0:
-                    lat_s = "%sms" % lat
-                elif lat == -1:
-                    lat_s = "超时"
-                else:
-                    lat_s = "-"
-                alias = str(n.get("name") or lb or "")[:20]
-                cols = [
-                    (str(shown + 1), 36),
-                    (proto[:8], 64),
-                    (alias, 160),
-                    (addr, 110),
-                    (port_s, 52),
-                    (net, 56),
-                    (grp, 90),
-                    (lat_s, 56),
-                ]
-                # 整行可点选：底层按钮铺满，上层标签展示列
-                btn = ctk.CTkButton(
-                    row, text="", width=16, height=28,
-                    fg_color="transparent", hover_color=("#93C5FD", "#1E3A8A"),
-                )
-                for text_c, w in cols:
-                    lab = ctk.CTkLabel(
-                        row, text=text_c, width=w, height=28, anchor="w",
-                        font=("Microsoft YaHei UI", 11),
+                net = str(n.get("network") or n.get("type") or "-")
+                grp = _short_gname(str(n.get("_group") or n.get("group") or sel or ""))
+                iid = "n:%d" % seq
+                try:
+                    tree.insert(
+                        "", "end", iid=iid, text=str(seq),
+                        values=(proto, str(n.get("name") or lb), addr, port_s, net, grp, _delay_text(n)),
                     )
-                    lab.pack(side="left", padx=2)
+                except Exception:
+                    iid = "n:%d:%d" % (seq, seq * 17)
                     try:
-                        lab.bind("<Button-1>", lambda e, node=n: self.on_node_button_click(node, None))
-                        lab.bind("<Button-3>", lambda e, node=n: self._node_context_menu(e, node))
+                        tree.insert(
+                            "", "end", iid=iid, text=str(seq),
+                            values=(proto, str(n.get("name") or lb), addr, port_s, net, grp, _delay_text(n)),
+                        )
                     except Exception:
-                        pass
-                btn.configure(command=lambda node=n, b=btn: self.on_node_button_click(node, b))
-                btn.bind("<ButtonPress-1>", lambda e, node=n, b=btn: self._node_drag_start(e, node, b))
-                btn.bind("<B1-Motion>", lambda e, node=n, b=btn: self._node_drag_motion(e, node, b))
-                btn.bind("<ButtonRelease-1>", lambda e, node=n, b=btn: self._node_drag_end(e, node, b))
-                btn.bind("<Button-3>", lambda e, node=n: self._node_context_menu(e, node))
-                self._node_buttons.append(btn)
-                self._node_row_meta.append({"node": n, "btn": btn, "row": row})
+                        continue
+                self._tree_iid_node[iid] = n
+                try:
+                    self._node_tree_iids[node_key(n)] = iid
+                except Exception:
+                    pass
+                self._node_row_meta.append({"node": n, "iid": iid})
                 shown += 1
-                # 不在这里按文本高亮，统一走 _paint_node_buttons，避免同延迟同名多选
 
             try:
                 self.node_count_label.configure(text=f"节点：{shown}/{len(self.nodes)}")
             except Exception:
                 pass
-            # 恢复唯一高亮（按节点键，不会把同延迟节点全选中）
             try:
                 self._paint_node_buttons()
             except Exception:
                 pass
             try:
-                cn = getattr(self, "current_node", None)
+                cn = getattr(self, "current_node", None) or getattr(self, "_pending_node", None)
                 if isinstance(cn, dict):
                     self.current_label.configure(text=self._short_node_text(cn))
             except Exception:
@@ -8112,6 +8133,17 @@ class App(ctk.CTk):
                 self.log(f"刷新节点列表失败：{e}")
             except Exception:
                 pass
+
+    def _select_group_view(self, name: str):
+        try:
+            self._selected_group_view = name
+            self._active_test_group = name
+        except Exception:
+            pass
+        try:
+            self.refresh_node_list(keep_selection=True, resort=False)
+        except Exception:
+            pass
 
     def _node_drag_start(self, event, node, btn):
         self._drag_data = {"node": node, "btn": btn, "start_y": event.y_root, "moved": False}
