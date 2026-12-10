@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.35"
+APP_VERSION = "0.29.36"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2417,18 +2417,9 @@ class App(ctk.CTk):
         self.theme_combo.set("跟随系统")
         self.theme_combo.pack(fill="x", padx=8)
 
-        ctk.CTkLabel(right, text="订阅更新", font=("Microsoft YaHei UI", 12)).pack(anchor="w", padx=8, pady=(8, 2))
-        self.refresh_interval_combo = ctk.CTkComboBox(
-            right, height=28, values=REFRESH_OPTIONS, state="readonly",
-            command=self.on_refresh_change
-        )
-        self.refresh_interval_combo.set("不自动更新")
-        self.refresh_interval_combo.pack(fill="x", padx=8)
-        cr = ctk.CTkFrame(right, fg_color="transparent")
-        cr.pack(fill="x", padx=8, pady=4)
-        self.refresh_custom_entry = ctk.CTkEntry(cr, height=28, placeholder_text="自定义小时数")
-        self.refresh_custom_entry.pack(side="left", fill="x", expand=True)
-        ctk.CTkButton(cr, text="应用", width=54, height=28, command=self.apply_custom_refresh).pack(side="left", padx=(6, 0))
+        # 订阅更新已移至分组栏右键菜单
+        self.refresh_interval_combo = None
+        self.refresh_custom_entry = None
 
         ctk.CTkLabel(right, text="DNS", font=("Microsoft YaHei UI", 12)).pack(anchor="w", padx=8, pady=(6, 2))
         self.dns_combo = ctk.CTkComboBox(right, height=28, values=DNS_OPTIONS, state="readonly", command=self.on_dns_change)
@@ -3501,7 +3492,62 @@ class App(ctk.CTk):
             getattr(self, "sub_menu_btn", None),
         )
 
+    def open_group_context_menu(self, group_name: str, anchor_widget=None):
+        """分组栏右键二级菜单：重命名 + 订阅更新。"""
+        gname = (group_name or "").strip()
+        actions = [
+            ("重命名此分组", lambda n=gname: self.rename_node_group_dialog(preset=n)),
+        ]
+        # 订阅更新选项
+        cur = getattr(self, "refresh_label", None) or "不自动更新"
+        for opt in REFRESH_OPTIONS:
+            if opt == "自定义":
+                continue
+            mark = " ✓" if opt == cur else ""
+            actions.append(
+                ("订阅更新：%s%s" % (opt, mark), lambda v=opt: self.on_refresh_change(v))
+            )
+        actions.append(("订阅更新：自定义小时…", self._dialog_custom_refresh_hours))
+        try:
+            self._popup_action_menu("分组：%s" % (gname[:20] or "未命名"), actions, anchor_widget)
+        except Exception as e:
+            try:
+                self.log("分组菜单失败：%s" % e)
+            except Exception:
+                pass
+
+    def _dialog_custom_refresh_hours(self):
+        """自定义订阅更新间隔（小时）。"""
+        try:
+            import tkinter.simpledialog as simpledialog
+            cur = getattr(self, "_custom_refresh_hours", 0) or 0
+            raw = simpledialog.askstring(
+                "订阅更新",
+                "请输入自动更新间隔（小时，大于 0）：",
+                initialvalue=str(cur if cur > 0 else 6),
+                parent=self,
+            )
+        except Exception as e:
+            self.log("无法打开自定义间隔对话框：%s" % e)
+            return
+        if raw is None:
+            return
+        try:
+            hours = float(str(raw).strip())
+            if hours <= 0:
+                self.log("请输入大于 0 的小时数")
+                return
+        except Exception:
+            self.log("小时数格式无效")
+            return
+        self._custom_refresh_hours = hours
+        self.refresh_label = "自定义"
+        self.save_settings()
+        self.schedule_subscription_refresh()
+        self.log("订阅定时更新：每 %.1f 小时" % hours)
+
     def rename_node_group_dialog(self, preset=None):
+
         """重命名分组（分组栏右键或节点工具）。"""
         old_g = (preset or "").strip() if preset else ""
         if not old_g:
@@ -4209,9 +4255,24 @@ class App(ctk.CTk):
                         self._collapsed_groups.add(gg)
         except Exception:
             pass
+        # 跳到新导入分组并展开
+        try:
+            self._selected_group_view = group_name
+            self._active_test_group = group_name
+            if not hasattr(self, "_collapsed_groups") or not isinstance(self._collapsed_groups, set):
+                self._collapsed_groups = set()
+            # 其它组折叠，新组展开
+            for n in self.nodes or []:
+                if isinstance(n, dict):
+                    gg = (n.get("_group") or n.get("group") or "").strip()
+                    if gg and gg != group_name:
+                        self._collapsed_groups.add(gg)
+            self._collapsed_groups.discard(group_name)
+        except Exception:
+            pass
         self.refresh_node_list(keep_selection=False)
         self.save_settings()
-        self.log("本地导入成功：%s 个节点（组：%s，全部分组已折叠）" % (len(nodes), group_name))
+        self.log("本地导入成功：%s 个节点（组：%s，已切换到该分组）" % (len(nodes), group_name))
 
     def import_config_dialog(self):
         try:
@@ -6166,7 +6227,14 @@ class App(ctk.CTk):
             self.log("提示：代理可能未真正可用，请更换节点后重试")
 
     def on_refresh_change(self, value=None):
-        self.refresh_label = self.refresh_interval_combo.get() or "不自动更新"
+        if value is not None:
+            self.refresh_label = str(value)
+        elif getattr(self, "refresh_interval_combo", None) is not None:
+            try:
+                self.refresh_label = self.refresh_interval_combo.get() or "不自动更新"
+            except Exception:
+                self.refresh_label = getattr(self, "refresh_label", "不自动更新") or "不自动更新"
+        self.refresh_label = getattr(self, "refresh_label", None) or "不自动更新"
         self.save_settings()
         self.schedule_subscription_refresh()
         self.log(f"订阅定时更新：{self.refresh_label}")
@@ -8343,7 +8411,7 @@ class App(ctk.CTk):
                             command=lambda name=g: self._select_group_view(name),
                         )
                         try:
-                            b.bind("<Button-3>", lambda e, name=g: self.rename_node_group_dialog(preset=name))
+                            b.bind("<Button-3>", lambda e, name=g, btn=b: self.open_group_context_menu(name, anchor_widget=btn))
                         except Exception:
                             pass
                         try:
@@ -9142,19 +9210,21 @@ class App(ctk.CTk):
                 added = max(0, len(merged) - len(base))
                 self.nodes = merged
                 self.group_nodes_by_sub = True
-                # 新拉取的分组默认折叠，避免展开大量节点导致卡顿
+                # 其它分组折叠，新导入分组展开并选中
                 try:
                     if not hasattr(self, "_collapsed_groups") or not isinstance(self._collapsed_groups, set):
                         self._collapsed_groups = set()
-                    # 拉取后全部折叠（含新组）
                     for n in self.nodes or []:
                         if isinstance(n, dict):
                             gg = (n.get("_group") or n.get("group") or "").strip()
-                            if gg:
+                            if gg and gg != sub_name:
                                 self._collapsed_groups.add(gg)
+                    self._collapsed_groups.discard(sub_name)
+                    self._selected_group_view = sub_name
+                    self._active_test_group = sub_name
                 except Exception:
                     pass
-                self.log("订阅解析完成：本组 %s 个，合计 %s 个（多订阅共存，全部分组已折叠）" % (added, len(self.nodes)))
+                self.log("订阅解析完成：本组 %s 个，合计 %s 个（已切换到：%s）" % (added, len(self.nodes), sub_name))
             else:
                 self.subscription_url = ""
                 if "://" in text and "\n" not in text:
