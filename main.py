@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.26"
+APP_VERSION = "0.29.27"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1915,7 +1915,7 @@ class App(ctk.CTk):
         super().__init__()
 
         self.title("Mobility")
-        self.geometry("900x750")
+        self.geometry("880x750")
         self.resizable(True, True)
         self.minsize(780, 580)
 
@@ -4088,6 +4088,16 @@ class App(ctk.CTk):
 
     def import_local_nodes_dialog(self):
         """从本地文件导入节点：支持 URI 订阅、Clash、V2Ray/sing-box JSON、Surge/Loon。"""
+        if getattr(self, "_importing_local", False):
+            self.log("正在导入本地文件，请稍候...")
+            return
+        self._importing_local = True
+        try:
+            self._import_local_nodes_dialog_impl()
+        finally:
+            self._importing_local = False
+
+    def _import_local_nodes_dialog_impl(self):
         try:
             from tkinter import filedialog
         except Exception:
@@ -6452,6 +6462,12 @@ class App(ctk.CTk):
             except Exception:
                 pass
             try:
+                win.lift()
+                win.focus_force()
+                self.update_idletasks()
+            except Exception:
+                pass
+            try:
                 self.wait_window(win)
             except Exception:
                 try:
@@ -6467,7 +6483,20 @@ class App(ctk.CTk):
         return result.get("choice") or "keep"
 
     def ask_duplicate_nodes_policy_from_thread(self, dup_count: int, samples: list) -> str:
-        """工作线程中弹出重复节点对话框并等待结果。"""
+        """弹出重复节点对话框并等待结果。
+        主线程必须直接弹窗；工作线程用 after + Event。禁止在主线程 Event.wait（会卡死）。
+        """
+        on_main = False
+        try:
+            on_main = threading.current_thread() is threading.main_thread()
+        except Exception:
+            on_main = True
+        if on_main:
+            try:
+                return self.ask_duplicate_nodes_policy(dup_count, samples)
+            except Exception:
+                return "keep"
+
         result = {"choice": "keep"}
         ev = threading.Event()
 
@@ -6477,15 +6506,18 @@ class App(ctk.CTk):
             except Exception:
                 result["choice"] = "keep"
             finally:
-                ev.set()
+                try:
+                    ev.set()
+                except Exception:
+                    pass
 
         try:
             self.after(0, _ui)
-            ev.wait(timeout=180)
+            if not ev.wait(timeout=120):
+                result["choice"] = "keep"
         except Exception:
             result["choice"] = "keep"
-        exp = result.get("choice") or "keep"
-        return exp
+        return result.get("choice") or "keep"
 
     def merge_nodes_with_dup_policy(self, existing: list, incoming: list, context: str = "导入") -> list | None:
         """合并节点；若有重复则询问覆盖/保留/取消。返回 None 表示用户取消。"""
