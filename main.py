@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.27"
+APP_VERSION = "0.29.28"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1115,38 +1115,40 @@ def parse_clash_proxies(text: str) -> list:
                 "allow_insecure": str(fields.get("skip-cert-verify")).lower() in ("true", "1"),
             }
         elif typ == "masque":
-            # Cloudflare MASQUE：仅 Mihomo/Clash Meta 可跑，先导入节点供选择
+            # Cloudflare MASQUE：server 常为 172.16.0.2 占位，真实入口 IP 在 name/ip 中
             addr = (server or "").strip()
             ip_f = str(fields.get("ip") or "").strip()
             ip6_f = str(fields.get("ipv6") or "").strip()
+            public_v4 = []
+            public_v6 = []
             try:
                 import re as _re
                 blob = " ".join([str(name or ""), str(server or ""), ip_f, ip6_f])
-                if not addr or len(addr) < 7:
-                    m4 = _re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", blob)
-                    if m4:
-                        addr = m4.group(1)
-                    else:
-                        m6 = _re.search(r"\b((?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4})\b", blob)
-                        if m6:
-                            addr = m6.group(1)
-                if not ip_f:
-                    m4 = _re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", blob)
-                    if m4:
-                        ip_f = m4.group(1)
-                if not ip6_f:
-                    m6 = _re.search(r"\b((?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4})\b", blob)
-                    if m6:
-                        ip6_f = m6.group(1)
+                for m in _re.finditer(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", blob):
+                    ip = m.group(1)
+                    if not is_private_ip(ip) and ip not in public_v4:
+                        public_v4.append(ip)
+                for m in _re.finditer(r"\b((?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4})\b", blob):
+                    ip6 = m.group(1)
+                    if not is_private_ip(ip6) and ip6 not in public_v6:
+                        public_v6.append(ip6)
             except Exception:
                 pass
             if not port_i:
                 port_i = 443
-            # 优先用 IPv4 作为 address，便于测速
-            if ip_f:
+            if public_v4:
+                addr = public_v4[0]
+                ip_f = public_v4[0]
+            elif public_v6:
+                addr = public_v6[0]
+                ip6_f = public_v6[0]
+            elif ip_f and not is_private_ip(ip_f):
                 addr = ip_f
-            elif ip6_f and (not addr or ":" in str(addr)):
+            elif addr and not is_private_ip(addr):
+                pass
+            elif ip6_f and not is_private_ip(ip6_f):
                 addr = ip6_f
+
             node = {
                 "protocol": "masque",
                 "name": name,
@@ -1154,8 +1156,8 @@ def parse_clash_proxies(text: str) -> list:
                 "port": port_i,
                 "private_key": fields.get("private-key") or fields.get("private_key") or "",
                 "public_key": fields.get("public-key") or fields.get("public_key") or "",
-                "ip": fields.get("ip") or "",
-                "ipv6": fields.get("ipv6") or "",
+                "ip": ip_f or (public_v4[0] if public_v4 else ""),
+                "ipv6": ip6_f or (public_v6[0] if public_v6 else ""),
                 "uri": fields.get("uri") or "",
                 "mtu": fields.get("mtu") or "1280",
                 "sni": fields.get("sni") or "www.cloudflareaccess.com",
@@ -1479,6 +1481,39 @@ def batch_real_delay_test(nodes, xray_path, work_dir, timeout=5.0, log_fn=None):
         except Exception:
             pass
     return results
+
+
+
+def is_private_ip(host: str) -> bool:
+    """判断是否为内网/保留地址（MASQUE 常见 172.16.0.2 占位）。"""
+    try:
+        h = str(host or "").strip().strip("[]").split("%")[0]
+        if not h:
+            return True
+        if h in ("0.0.0.0", "127.0.0.1", "localhost", "::1"):
+            return True
+        parts = h.split(".")
+        if len(parts) == 4 and all(p.isdigit() for p in parts):
+            a, b = int(parts[0]), int(parts[1])
+            if a == 10:
+                return True
+            if a == 172 and 16 <= b <= 31:
+                return True
+            if a == 192 and b == 168:
+                return True
+            if a == 127:
+                return True
+            if a == 169 and b == 254:
+                return True
+            if a == 100 and 64 <= b <= 127:
+                return True
+            return False
+        hl = h.lower()
+        if hl.startswith("fc") or hl.startswith("fd") or hl.startswith("fe80"):
+            return True
+        return False
+    except Exception:
+        return False
 
 
 def tcp_ping(host: str, port: int, timeout: float = TEST_TIMEOUT) -> int | None:
@@ -1915,7 +1950,7 @@ class App(ctk.CTk):
         super().__init__()
 
         self.title("Mobility")
-        self.geometry("880x750")
+        self.geometry("900x755")
         self.resizable(True, True)
         self.minsize(780, 580)
 
@@ -2222,8 +2257,8 @@ class App(ctk.CTk):
         try:
             style = ttk.Style()
             style.theme_use("clam")
-            style.configure("Mobility.Treeview", rowheight=26, font=("Microsoft YaHei UI", 10))
-            style.configure("Mobility.Treeview.Heading", font=("Microsoft YaHei UI", 10, "bold"))
+            style.configure("Mobility.Treeview", rowheight=22, font=("Microsoft YaHei UI", 7))
+            style.configure("Mobility.Treeview.Heading", font=("Microsoft YaHei UI", 8, "bold"))
             style.map("Mobility.Treeview",
                       background=[("selected", "#2563EB")],
                       foreground=[("selected", "#FFFFFF")])
@@ -8302,6 +8337,27 @@ class App(ctk.CTk):
             sel = getattr(self, "_selected_group_view", None)
             if sel and sel in groups:
                 node_list = list(groups.get(sel) or [])
+                try:
+                    import re as _re
+                    for n in node_list:
+                        if not isinstance(n, dict):
+                            continue
+                        if str(n.get("protocol") or "").lower() != "masque":
+                            continue
+                        cur = str(n.get("address") or "")
+                        if cur and not is_private_ip(cur):
+                            continue
+                        blob = str(n.get("name") or "")
+                        found = None
+                        for m in _re.finditer(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", blob):
+                            if not is_private_ip(m.group(1)):
+                                found = m.group(1)
+                                break
+                        if found:
+                            n["address"] = found
+                            n["ip"] = found
+                except Exception:
+                    pass
             elif order:
                 sel = order[0]
                 self._selected_group_view = sel
@@ -9316,44 +9372,41 @@ class App(ctk.CTk):
                     p0 = 0
                 if p0 > 0:
                     ports.append(p0)
-                # MASQUE / 常见备用端口
                 if proto in ("masque", "wireguard", "wg"):
-                    for p in (443, 8443, 8095, 2053, 2083, 2087, 2096, 8880):
+                    for p in (443, 8443, 8095, 2053, 2083, 2087, 2096, 8880, 50443, 50470, 50805, 51007, 58000, 8883):
                         if p not in ports:
                             ports.append(p)
                 elif not ports:
                     ports = [443]
 
                 hosts = []
-                for k in ("address", "ip", "server", "ipv6", "servername"):
-                    v = str(node.get(k) or "").strip().strip("[]").strip().rstrip("|").strip()
-                    if not v:
-                        continue
-                    # 丢弃明显截断的 IPv6（如 2606:4700:103:: 过短且无更多段时仍尝试）
+                def _add_host(v):
+                    v = str(v or "").strip().strip("[]").strip().rstrip("|").strip()
+                    if not v or is_private_ip(v):
+                        return
                     if v not in hosts:
                         hosts.append(v)
-                # 从名称提取 IPv4 / IPv6
+
                 try:
                     import re as _re
                     nm = str(node.get("name") or "") + " " + str(node.get("uri") or "")
                     for m in _re.finditer(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", nm):
-                        if m.group(1) not in hosts:
-                            hosts.append(m.group(1))
-                    for m in _re.finditer(r"\b((?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}|[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){1,6}::[0-9a-fA-F]{0,4})\b", nm):
-                        ip6 = m.group(1)
-                        if ip6 and ip6 not in hosts:
-                            hosts.append(ip6)
+                        _add_host(m.group(1))
+                    for m in _re.finditer(r"\b((?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4})\b", nm):
+                        _add_host(m.group(1))
                 except Exception:
                     pass
+                for k in ("ip", "address", "server", "ipv6", "servername"):
+                    _add_host(node.get(k))
+
                 if not hosts:
                     return i, None
 
                 to = min(float(timeout) if timeout else 5.0, 4.0)
-                # 每节点：主机 × 端口，找到即返回（控制次数避免拖慢）
                 attempts = 0
-                max_attempts = 6 if proto == "masque" else 3
+                max_attempts = 8 if proto == "masque" else 3
                 for h in hosts:
-                    for p in ports:
+                    for p in ports[:4]:
                         if attempts >= max_attempts:
                             break
                         attempts += 1
