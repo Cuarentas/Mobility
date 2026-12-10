@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.29"
+APP_VERSION = "0.29.30"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -5850,7 +5850,7 @@ class App(ctk.CTk):
                 pass
             n = getattr(self, "current_node", None) or getattr(self, "selected_node", None)
             if isinstance(n, dict):
-                nm = str(n.get("name") or n.get("address") or "节点")[:36]
+                nm = self._node_alias_only(n)
                 self.status_node_label.configure(text="节点: %s" % nm)
             else:
                 self.status_node_label.configure(text="节点: 无")
@@ -10492,8 +10492,23 @@ class App(ctk.CTk):
         except Exception:
             return ""
 
+    def _node_alias_only(self, node: dict) -> str:
+        """仅别名：去掉 | 后的 IP/端口/备注等长串。"""
+        if not isinstance(node, dict):
+            return "无"
+        name = str(node.get("name") or "").strip()
+        if not name:
+            return str(node.get("address") or "无")[:20]
+        if "|" in name:
+            name = name.split("|", 1)[0].strip()
+        if not name:
+            name = str(node.get("address") or "无")
+        if len(name) > 22:
+            name = name[:21] + "…"
+        return name
+
     def _short_node_text(self, node: dict, lat_s: str = "") -> str:
-        name = (node or {}).get("name") or "无"
+        name = self._node_alias_only(node) if isinstance(node, dict) else "无"
         proto = (node or {}).get("protocol") or ""
         # 顶栏空间有限，过长用省略号，避免挡住核心版本
         max_name = 18
