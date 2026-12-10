@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.31"
+APP_VERSION = "0.29.32"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -5852,12 +5852,18 @@ class App(ctk.CTk):
             if isinstance(n, dict):
                 nm = self._node_alias_only(n)
                 ip = str(n.get("address") or n.get("ip") or "").strip().strip("[]")
-                if ip and ip not in nm:
-                    show = "%s %s" % (nm, ip)
-                else:
-                    show = nm
-                if len(show) > 40:
-                    show = show[:39] + "…"
+                try:
+                    port = str(int(n.get("port") or 0) or "")
+                except Exception:
+                    port = str(n.get("port") or "").strip()
+                parts = [nm]
+                if ip:
+                    parts.append(ip)
+                if port and port != "0":
+                    parts.append(port)
+                show = " ".join(parts)
+                if len(show) > 48:
+                    show = show[:47] + "…"
                 self.status_node_label.configure(text="节点: %s" % show)
             else:
                 self.status_node_label.configure(text="节点: 无")
@@ -10921,13 +10927,12 @@ class App(ctk.CTk):
                     self.stat_time_label.configure(
                         text=f"时长 {self._fmt_duration(time.time() - self._run_started_at)}"
                     )
-                # 代理运行中始终采样流量（写入当前节点）；实时统计开关只影响顶部网速刷新频率
-                if getattr(self, "is_running", False):
+                if getattr(self, "live_stats_enabled", False):
                     if not getattr(self, "_stats_busy", False):
                         self._stats_busy = True
                         Thread(target=self._sample_stats_worker, daemon=True).start()
-                if not getattr(self, "live_stats_enabled", False):
-                    # 未开启实时统计时网速显示为 --
+                else:
+                    # 未开启实时统计：不采样、不刷网速，避免后台线程拖慢界面
                     try:
                         if hasattr(self, "stat_up_label"):
                             self.stat_up_label.configure(text="↑ --")
