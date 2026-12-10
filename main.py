@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.33"
+APP_VERSION = "0.29.34"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1403,7 +1403,7 @@ def batch_real_delay_test(nodes, xray_path, work_dir, timeout=5.0, log_fn=None):
     work_dir = Path(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
     inbounds, outbounds, rules = [], [], []
-    outbounds.append({"tag": "direct", "protocol": "freedom"})
+    outbounds.append({"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "UseIPv4"}})
     outbounds.append({"tag": "block", "protocol": "blackhole"})
     port_base = 29100
     index_map = []
@@ -2361,28 +2361,28 @@ class App(ctk.CTk):
         right.pack(fill="both", expand=True)
         ctk.CTkLabel(right, text="⚙ 设置", font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w", padx=8, pady=(6, 6))
 
-        self.tray_check = ctk.CTkCheckBox(right, text="关闭到托盘", command=self.on_tray_option)
+        self.tray_check = ctk.CTkSwitch(right, text="关闭到托盘", command=self.on_tray_option, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
         self.tray_check.select()
-        self.tray_check.pack(anchor="w", padx=8, pady=3)
-        self.autostart_check = ctk.CTkCheckBox(right, text="开机自启", command=self.on_autostart_option)
-        self.autostart_check.pack(anchor="w", padx=8, pady=3)
-        self.autoconnect_check = ctk.CTkCheckBox(right, text="启动自动连接", command=self.on_autoconnect_option)
-        self.autoconnect_check.pack(anchor="w", padx=8, pady=3)
-        self.minimized_check = ctk.CTkCheckBox(right, text="启动后最小化", command=self.on_minimized_option)
-        self.minimized_check.pack(anchor="w", padx=8, pady=3)
-        self.lan_check = ctk.CTkCheckBox(right, text="允许局域网", command=self.on_lan_option)
-        self.lan_check.pack(anchor="w", padx=8, pady=3)
-        self.tun_check = ctk.CTkCheckBox(right, text="TUN 模式", command=self.on_tun_toggle)
-        self.tun_check.pack(anchor="w", padx=8, pady=3)
-        self.health_check = ctk.CTkCheckBox(right, text="节点健康巡检", command=self.on_health_check_option)
-        self.health_check.pack(anchor="w", padx=8, pady=3)
+        self.tray_check.pack(anchor="w", padx=8, pady=6)
+        self.autostart_check = ctk.CTkSwitch(right, text="开机自启", command=self.on_autostart_option, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
+        self.autostart_check.pack(anchor="w", padx=8, pady=6)
+        self.autoconnect_check = ctk.CTkSwitch(right, text="启动自动连接", command=self.on_autoconnect_option, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
+        self.autoconnect_check.pack(anchor="w", padx=8, pady=6)
+        self.minimized_check = ctk.CTkSwitch(right, text="启动后最小化", command=self.on_minimized_option, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
+        self.minimized_check.pack(anchor="w", padx=8, pady=6)
+        self.lan_check = ctk.CTkSwitch(right, text="允许局域网", command=self.on_lan_option, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
+        self.lan_check.pack(anchor="w", padx=8, pady=6)
+        self.tun_check = ctk.CTkSwitch(right, text="TUN 模式", command=self.on_tun_toggle, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
+        self.tun_check.pack(anchor="w", padx=8, pady=6)
+        self.health_check = ctk.CTkSwitch(right, text="节点健康巡检", command=self.on_health_check_option, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
+        self.health_check.pack(anchor="w", padx=8, pady=6)
         if getattr(self, "health_check_enabled", True):
             try:
                 self.health_check.select()
             except Exception:
                 pass
-        self.notify_check = ctk.CTkCheckBox(right, text="重要事件通知", command=self.on_notify_option)
-        self.notify_check.pack(anchor="w", padx=8, pady=3)
+        self.notify_check = ctk.CTkSwitch(right, text="重要事件通知", command=self.on_notify_option, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
+        self.notify_check.pack(anchor="w", padx=8, pady=6)
         if getattr(self, "notify_enabled", True):
             try:
                 self.notify_check.select()
@@ -9926,13 +9926,13 @@ class App(ctk.CTk):
         # 直连模式时默认出站改为 direct，更干净
         outbounds = [
             outbound,
-            {"tag": "direct", "protocol": "freedom"},
+            {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "UseIPv4"}},
             {"tag": "block", "protocol": "blackhole"},
         ]
         if mode == "直连模式":
             # 把 direct 放第一位作为默认
             outbounds = [
-                {"tag": "direct", "protocol": "freedom"},
+                {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "UseIPv4"}},
                 outbound,
                 {"tag": "block", "protocol": "blackhole"},
             ]
@@ -9993,6 +9993,52 @@ class App(ctk.CTk):
                 "rules": self.build_routing_rules(),
             },
         }
+        # Stats API：节点流量统计依赖此接口（轻量采样 / 实时统计）
+        try:
+            api_port = int(getattr(self, "api_port", 10085) or 10085)
+            config["stats"] = {}
+            config["api"] = {"tag": "api", "services": ["StatsService"]}
+            config["policy"] = {
+                "system": {
+                    "statsInboundUplink": True,
+                    "statsInboundDownlink": True,
+                    "statsOutboundUplink": True,
+                    "statsOutboundDownlink": True,
+                }
+            }
+            config["inbounds"] = list(config.get("inbounds") or []) + [{
+                "tag": "api",
+                "listen": "127.0.0.1",
+                "port": api_port,
+                "protocol": "dokodemo-door",
+                "settings": {"address": "127.0.0.1"},
+            }]
+            rules = list((config.get("routing") or {}).get("rules") or [])
+            rules.insert(0, {"type": "field", "inboundTag": ["api"], "outboundTag": "api"})
+            config.setdefault("routing", {})["rules"] = rules
+            # API 出站占位
+            obs = list(config.get("outbounds") or [])
+            if not any(isinstance(o, dict) and o.get("tag") == "api" for o in obs):
+                obs.append({"tag": "api", "protocol": "freedom", "settings": {}})
+            config["outbounds"] = obs
+        except Exception:
+            pass
+        # 出站 sockopt 加速（tcpNoDelay）
+        try:
+            for ob in config.get("outbounds") or []:
+                if not isinstance(ob, dict):
+                    continue
+                if ob.get("protocol") in ("freedom", "blackhole", "dns"):
+                    continue
+                ss = ob.setdefault("streamSettings", {})
+                so = ss.setdefault("sockopt", {})
+                so["tcpNoDelay"] = True
+                so["tcpKeepAliveIdle"] = 30
+                # mux 对视频/大流量常更慢，强制关闭
+                if "mux" in ob:
+                    ob["mux"] = {"enabled": False}
+        except Exception:
+            pass
         if dns_servers:
             # 简单列表（兼容旧预设）
             config["dns"] = {"servers": dns_servers, "queryStrategy": "UseIPv4"}
@@ -10950,7 +10996,7 @@ class App(ctk.CTk):
                     try:
                         import time as _t
                         last = float(getattr(self, "_light_traffic_ts", 0) or 0)
-                        if _t.time() - last >= 20 and not getattr(self, "_stats_busy", False):
+                        if _t.time() - last >= 12 and not getattr(self, "_stats_busy", False):
                             self._light_traffic_ts = _t.time()
                             self._stats_busy = True
                             self._light_traffic_only = True
@@ -11395,6 +11441,7 @@ class App(ctk.CTk):
             "ipv6": False,
             "unified-delay": True,
             "tcp-concurrent": True,
+            "profile": {"store-selected": True, "store-fake-ip": True},
             "find-process-mode": "off",
             "geodata-mode": True,
             "geo-auto-update": False,
