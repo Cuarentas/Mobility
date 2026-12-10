@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.22"
+APP_VERSION = "0.29.23"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1116,10 +1116,21 @@ def parse_clash_proxies(text: str) -> list:
             }
         elif typ == "masque":
             # Cloudflare MASQUE：仅 Mihomo/Clash Meta 可跑，先导入节点供选择
+            addr = server
+            if not addr or len(str(addr)) < 7:
+                try:
+                    import re as _re
+                    m4 = _re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", str(name or ""))
+                    if m4:
+                        addr = m4.group(1)
+                except Exception:
+                    pass
+            if not port_i:
+                port_i = 443
             node = {
                 "protocol": "masque",
                 "name": name,
-                "address": server,
+                "address": addr,
                 "port": port_i,
                 "private_key": fields.get("private-key") or fields.get("private_key") or "",
                 "public_key": fields.get("public-key") or fields.get("public_key") or "",
@@ -2183,9 +2194,11 @@ class App(ctk.CTk):
         # 使用 grid 保证表格区域占满上部，避免表头沉底
         left.grid_columnconfigure(0, weight=1)
         left.grid_rowconfigure(1, weight=1)
-        self.group_bar = ctk.CTkFrame(left, fg_color=("gray92", "gray22"), corner_radius=6)
+        self.group_bar = ctk.CTkFrame(left, fg_color=("gray92", "gray22"), corner_radius=6, height=34)
         self.group_bar.grid(row=0, column=0, sticky="ew", padx=6, pady=(4, 0))
         self._group_bar_btns = {}
+        self._group_order = []
+        self._drag_group = None
         self._selected_group_view = None
         self.filter_entry = None
         self.filter_text = ""
@@ -2199,7 +2212,7 @@ class App(ctk.CTk):
         cols = ("type", "name", "address", "port", "net", "group", "delay", "traffic")
         self.node_tree = ttk.Treeview(
             host, columns=cols, show="headings", selectmode="browse",
-            style="Mobility.Treeview",
+            style="Mobility.Treeview", height=22,
         )
         self._tree_sort_col = "delay"
         self._tree_sort_reverse = False
@@ -3454,6 +3467,13 @@ class App(ctk.CTk):
             self._selected_group_view = new_g
         if getattr(self, "_active_test_group", None) == old_g:
             self._active_test_group = new_g
+        try:
+            go = list(getattr(self, "_group_order", None) or [])
+            if old_g in go:
+                go[go.index(old_g)] = new_g
+                self._group_order = go
+        except Exception:
+            pass
         self.group_nodes_by_sub = True
         try:
             self.save_settings()
@@ -7358,7 +7378,8 @@ class App(ctk.CTk):
                 "proxy_core": getattr(self, "proxy_core", "Xray") or "Xray",
                 "core_map": dict(getattr(self, "core_map", None) or DEFAULT_CORE_MAP),
                 "test_timeout": float(getattr(self, "test_timeout", DEFAULT_TEST_TIMEOUT) or DEFAULT_TEST_TIMEOUT),
-                "group_nodes_by_sub": bool(getattr(self, "group_nodes_by_sub", True)),
+                "group_order": list(getattr(self, "_group_order", None) or []),
+            "group_nodes_by_sub": bool(getattr(self, "group_nodes_by_sub", True)),
                 "rule_set_urls": list(getattr(self, "rule_set_urls", []) or []),
                 "connectivity_urls": [],
             }
@@ -7504,6 +7525,10 @@ class App(ctk.CTk):
                 self.proxy_mode = pm
                 self.mode_combo.set(pm)
             self.close_to_tray = bool(data.get("close_to_tray", True))
+            try:
+                self._group_order = list(data.get("group_order") or [])
+            except Exception:
+                self._group_order = []
             if hasattr(self, "tray_check"):
                 if self.close_to_tray:
                     self.tray_check.select()
@@ -8045,6 +8070,17 @@ class App(ctk.CTk):
                 order = sorted(order, key=group_order_key)
             except Exception:
                 pass
+            try:
+                saved = list(getattr(self, "_group_order", None) or [])
+                if saved:
+                    custom = [g for g in saved if g in groups]
+                    for g in order:
+                        if g not in custom:
+                            custom.append(g)
+                    if custom:
+                        order = custom
+            except Exception:
+                pass
 
             # 超过一组就显示分组标题；设置里可关
             show_headers = len(order) > 1
@@ -8147,6 +8183,12 @@ class App(ctk.CTk):
                         )
                         try:
                             b.bind("<Button-3>", lambda e, name=g: self.rename_node_group_dialog(preset=name))
+                        except Exception:
+                            pass
+                        try:
+                            b.bind("<ButtonPress-1>", lambda e, name=g: self._group_drag_start(e, name))
+                            b.bind("<B1-Motion>", lambda e, name=g: self._group_drag_motion(e, name))
+                            b.bind("<ButtonRelease-1>", lambda e, name=g: self._group_drag_end(e, name))
                         except Exception:
                             pass
                         r, c = divmod(idx, cols)
@@ -8370,6 +8412,71 @@ class App(ctk.CTk):
         except Exception as e:
             try:
                 self.log("排序失败：%s" % e)
+            except Exception:
+                pass
+
+
+    def _group_drag_start(self, event, name: str):
+        self._drag_group = name
+        self._drag_start_xy = (event.x_root, event.y_root)
+        self._drag_moved = False
+
+    def _group_drag_motion(self, event, name: str):
+        try:
+            x0, y0 = getattr(self, "_drag_start_xy", (event.x_root, event.y_root))
+            if abs(event.x_root - x0) + abs(event.y_root - y0) > 8:
+                self._drag_moved = True
+        except Exception:
+            pass
+
+    def _group_drag_end(self, event, name: str):
+        moved = bool(getattr(self, "_drag_moved", False))
+        src = getattr(self, "_drag_group", None) or name
+        self._drag_group = None
+        if not moved:
+            try:
+                self._select_group_view(name)
+            except Exception:
+                pass
+            return
+        target = None
+        try:
+            for g, btn in (getattr(self, "_group_bar_btns", {}) or {}).items():
+                try:
+                    bx, by = btn.winfo_rootx(), btn.winfo_rooty()
+                    bw, bh = btn.winfo_width(), btn.winfo_height()
+                    if bx <= event.x_root <= bx + bw and by <= event.y_root <= by + bh:
+                        target = g
+                        break
+                except Exception:
+                    continue
+        except Exception:
+            target = None
+        if not target or target == src:
+            return
+        try:
+            order = list(getattr(self, "_group_order", None) or [])
+            if not order:
+                order = list(getattr(self, "_group_bar_btns", {}) or {})
+            if src in order:
+                order = [g for g in order if g != src]
+            elif src not in order:
+                pass
+            try:
+                ti = order.index(target)
+            except ValueError:
+                ti = len(order)
+            order.insert(ti, src)
+            self._group_order = order
+            try:
+                self.save_settings()
+            except Exception:
+                pass
+            self.refresh_node_list(keep_selection=True, resort=False)
+            self.log("分组顺序已调整")
+        except Exception as e:
+            try:
+                self.log("调整分组顺序失败：%s" % e)
             except Exception:
                 pass
 
@@ -9121,8 +9228,40 @@ class App(ctk.CTk):
 
         def _one(pair):
             i, node = pair
+            ms = None
             try:
-                ms = tcp_ping(node.get("address"), int(node.get("port") or 0), timeout=timeout)
+                port = int(node.get("port") or 0) or 443
+                hosts = []
+                for k in ("address", "ip", "server", "ipv6"):
+                    v = str(node.get(k) or "").strip().strip("[]")
+                    if v and v not in hosts:
+                        hosts.append(v)
+                try:
+                    import re as _re
+                    nm = str(node.get("name") or "")
+                    for m in _re.finditer(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", nm):
+                        if m.group(1) not in hosts:
+                            hosts.append(m.group(1))
+                except Exception:
+                    pass
+                if not hosts:
+                    hosts = [str(node.get("address") or "")]
+                for h in hosts:
+                    if not h:
+                        continue
+                    try:
+                        ms = tcp_ping(h, port, timeout=timeout)
+                    except Exception:
+                        ms = None
+                    if ms is not None:
+                        break
+                    if port != 443:
+                        try:
+                            ms = tcp_ping(h, 443, timeout=min(timeout, 3.0))
+                        except Exception:
+                            ms = None
+                        if ms is not None:
+                            break
             except Exception:
                 ms = None
             return i, ms
