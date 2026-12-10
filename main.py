@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.25"
+APP_VERSION = "0.29.26"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1116,17 +1116,37 @@ def parse_clash_proxies(text: str) -> list:
             }
         elif typ == "masque":
             # Cloudflare MASQUE：仅 Mihomo/Clash Meta 可跑，先导入节点供选择
-            addr = server
-            if not addr or len(str(addr)) < 7:
-                try:
-                    import re as _re
-                    m4 = _re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", str(name or ""))
+            addr = (server or "").strip()
+            ip_f = str(fields.get("ip") or "").strip()
+            ip6_f = str(fields.get("ipv6") or "").strip()
+            try:
+                import re as _re
+                blob = " ".join([str(name or ""), str(server or ""), ip_f, ip6_f])
+                if not addr or len(addr) < 7:
+                    m4 = _re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", blob)
                     if m4:
                         addr = m4.group(1)
-                except Exception:
-                    pass
+                    else:
+                        m6 = _re.search(r"\b((?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4})\b", blob)
+                        if m6:
+                            addr = m6.group(1)
+                if not ip_f:
+                    m4 = _re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", blob)
+                    if m4:
+                        ip_f = m4.group(1)
+                if not ip6_f:
+                    m6 = _re.search(r"\b((?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4})\b", blob)
+                    if m6:
+                        ip6_f = m6.group(1)
+            except Exception:
+                pass
             if not port_i:
                 port_i = 443
+            # 优先用 IPv4 作为 address，便于测速
+            if ip_f:
+                addr = ip_f
+            elif ip6_f and (not addr or ":" in str(addr)):
+                addr = ip6_f
             node = {
                 "protocol": "masque",
                 "name": name,
@@ -1462,28 +1482,37 @@ def batch_real_delay_test(nodes, xray_path, work_dir, timeout=5.0, log_fn=None):
 
 
 def tcp_ping(host: str, port: int, timeout: float = TEST_TIMEOUT) -> int | None:
-    """TCP 连通性测速。优先 IPv4。"""
+    """TCP 连通性测速。IPv6 字面量走 IPv6，域名优先试 IPv4。"""
     try:
-        host = str(host or "").strip().strip("[]")
+        host = str(host or "").strip().strip("[]").strip()
+        # 清理异常截断
+        if not host or host.endswith(":") and host.count(":") == 1:
+            return None
         port = int(port)
         if not host or port <= 0:
             return None
         timeout = float(timeout or TEST_TIMEOUT)
         if timeout < 0.5:
             timeout = 0.5
+        is_v6 = ":" in host and not host.replace(":", "").replace(".", "").isdigit()
         try:
-            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            if is_v6:
+                infos = socket.getaddrinfo(host, port, socket.AF_INET6, socket.SOCK_STREAM)
+            else:
+                infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except Exception:
-            return None
+            try:
+                infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            except Exception:
+                return None
         if not infos:
             return None
-        # IPv4 优先
-        try:
-            infos = sorted(infos, key=lambda x: 0 if x[0] == socket.AF_INET else 1)
-        except Exception:
-            pass
-        best = None
-        for family, socktype, proto, _, sockaddr in infos[:4]:
+        if not is_v6:
+            try:
+                infos = sorted(infos, key=lambda x: 0 if x[0] == socket.AF_INET else 1)
+            except Exception:
+                pass
+        for family, socktype, proto, _, sockaddr in infos[:6]:
             s = None
             try:
                 s = socket.socket(family, socktype, proto)
@@ -1491,11 +1520,7 @@ def tcp_ping(host: str, port: int, timeout: float = TEST_TIMEOUT) -> int | None:
                 t0 = time.perf_counter()
                 s.connect(sockaddr)
                 ms = int((time.perf_counter() - t0) * 1000)
-                if ms < 0:
-                    ms = 0
-                if best is None or ms < best:
-                    best = ms
-                break
+                return max(0, ms)
             except Exception:
                 continue
             finally:
@@ -1504,7 +1529,7 @@ def tcp_ping(host: str, port: int, timeout: float = TEST_TIMEOUT) -> int | None:
                         s.close()
                 except Exception:
                     pass
-        return best
+        return None
     except Exception:
         return None
 
@@ -1890,7 +1915,7 @@ class App(ctk.CTk):
         super().__init__()
 
         self.title("Mobility")
-        self.geometry("1000x680")
+        self.geometry("900x750")
         self.resizable(True, True)
         self.minsize(780, 580)
 
@@ -9248,42 +9273,66 @@ class App(ctk.CTk):
 
         def _one(pair):
             i, node = pair
-            ms = None
             try:
                 if not isinstance(node, dict):
                     return i, None
-                port = int(node.get("port") or 0)
-                if port <= 0:
-                    port = 443
+                proto = str(node.get("protocol") or "").lower()
+                ports = []
+                try:
+                    p0 = int(node.get("port") or 0)
+                except Exception:
+                    p0 = 0
+                if p0 > 0:
+                    ports.append(p0)
+                # MASQUE / 常见备用端口
+                if proto in ("masque", "wireguard", "wg"):
+                    for p in (443, 8443, 8095, 2053, 2083, 2087, 2096, 8880):
+                        if p not in ports:
+                            ports.append(p)
+                elif not ports:
+                    ports = [443]
+
                 hosts = []
-                for k in ("address", "ip", "server"):
-                    v = str(node.get(k) or "").strip().strip("[]")
-                    if v and v not in hosts:
+                for k in ("address", "ip", "server", "ipv6", "servername"):
+                    v = str(node.get(k) or "").strip().strip("[]").strip().rstrip("|").strip()
+                    if not v:
+                        continue
+                    # 丢弃明显截断的 IPv6（如 2606:4700:103:: 过短且无更多段时仍尝试）
+                    if v not in hosts:
                         hosts.append(v)
-                # 名称中的 IPv4（MASQUE 本地列表）
+                # 从名称提取 IPv4 / IPv6
                 try:
                     import re as _re
-                    nm = str(node.get("name") or "")
+                    nm = str(node.get("name") or "") + " " + str(node.get("uri") or "")
                     for m in _re.finditer(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", nm):
                         if m.group(1) not in hosts:
                             hosts.append(m.group(1))
+                    for m in _re.finditer(r"\b((?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}|[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){1,6}::[0-9a-fA-F]{0,4})\b", nm):
+                        ip6 = m.group(1)
+                        if ip6 and ip6 not in hosts:
+                            hosts.append(ip6)
                 except Exception:
                     pass
-                # IPv6 字段
-                v6 = str(node.get("ipv6") or "").strip().strip("[]")
-                if v6 and v6 not in hosts:
-                    hosts.append(v6)
                 if not hosts:
                     return i, None
-                # 每主机最多试 1 次主端口，避免全失败时耗时翻倍
-                to = min(float(timeout), 4.0)
+
+                to = min(float(timeout) if timeout else 5.0, 4.0)
+                # 每节点：主机 × 端口，找到即返回（控制次数避免拖慢）
+                attempts = 0
+                max_attempts = 6 if proto == "masque" else 3
                 for h in hosts:
-                    try:
-                        ms = tcp_ping(h, port, timeout=to)
-                    except Exception:
-                        ms = None
-                    if ms is not None:
-                        return i, ms
+                    for p in ports:
+                        if attempts >= max_attempts:
+                            break
+                        attempts += 1
+                        try:
+                            ms = tcp_ping(h, p, timeout=to)
+                        except Exception:
+                            ms = None
+                        if ms is not None:
+                            return i, ms
+                    if attempts >= max_attempts:
+                        break
                 return i, None
             except Exception:
                 return i, None
