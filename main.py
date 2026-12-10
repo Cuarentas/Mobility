@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.24"
+APP_VERSION = "0.29.25"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1890,7 +1890,7 @@ class App(ctk.CTk):
         super().__init__()
 
         self.title("Mobility")
-        self.geometry("900x680")
+        self.geometry("1000x680")
         self.resizable(True, True)
         self.minsize(780, 580)
 
@@ -1991,6 +1991,7 @@ class App(ctk.CTk):
 
         try:
             self.bind("<Map>", self._on_window_map, add="+")
+            self.bind("<Unmap>", self._on_window_unmap, add="+")
         except Exception:
             pass
         try:
@@ -7084,12 +7085,39 @@ class App(ctk.CTk):
         except Exception:
             pass
 
-    def _on_window_map(self, event=None):
-        """从最小化恢复时避免强制重绘节点列表。"""
+    def _on_window_unmap(self, event=None):
         try:
-            self._suspend_ui_refresh = False
+            if event is not None and getattr(event, "widget", None) is not self:
+                return
         except Exception:
             pass
+        try:
+            self._suspend_ui_refresh = True
+        except Exception:
+            pass
+
+    def _on_window_map(self, event=None):
+
+        """从最小化恢复时避免强制重绘节点列表（忽略子控件 Map）。"""
+        try:
+            if event is not None and getattr(event, "widget", None) is not self:
+                return
+        except Exception:
+            pass
+        # 保持挂起一小段时间，防止 Map 触发连锁 refresh 闪烁
+        try:
+            self._suspend_ui_refresh = True
+            def _release():
+                try:
+                    self._suspend_ui_refresh = False
+                except Exception:
+                    pass
+            self.after(300, _release)
+        except Exception:
+            try:
+                self._suspend_ui_refresh = False
+            except Exception:
+                pass
 
     def tray_show_window(self, icon=None, item=None):
 
@@ -8224,7 +8252,7 @@ class App(ctk.CTk):
             else:
                 node_list = list(self.nodes or [])
 
-            if resort or True:
+            if resort:
                 def _lk(n):
                     lat = n.get("latency")
                     if lat is None:
@@ -9278,6 +9306,81 @@ class App(ctk.CTk):
                         self.log(f"  进度 {done}/{total} ...")
         finally:
             self._suspend_ui_refresh = False
+
+        # ---- 第二阶段：对 TCP 可达节点做真实 HTTP 连通校验（限量+分批，尽量不拖慢）----
+        # 仅校验 Xray 可构建出站的协议；MASQUE/AnyTLS/WG 等仍保留 TCP 结果
+        real_ok = 0
+        real_fail = 0
+        try:
+            tcp_hits = []
+            for i, n in targets:
+                if not isinstance(n, dict):
+                    continue
+                lat = n.get("latency")
+                if not (isinstance(lat, int) and lat >= 0):
+                    continue
+                proto = str(n.get("protocol") or "").lower()
+                if proto in ("masque", "anytls", "wireguard", "wg", "hysteria2", "hysteria", "tuic"):
+                    continue
+                tcp_hits.append((lat, i, n))
+            tcp_hits.sort(key=lambda x: x[0])
+            # 最多校验 36 个最快 TCP 节点，平衡速度与准确性
+            max_real = 36
+            batch_size = 12
+            tcp_hits = tcp_hits[:max_real]
+            if tcp_hits:
+                xray = None
+                try:
+                    xray = find_xray()
+                except Exception:
+                    xray = None
+                if xray and Path(str(xray)).exists():
+                    self.log("连通校验：对 %d 个 TCP 可达节点做真实 HTTP 探测..." % len(tcp_hits))
+                    work = Path(self.core_dir) / "delay_test"
+                    work.mkdir(parents=True, exist_ok=True)
+                    for off in range(0, len(tcp_hits), batch_size):
+                        if getattr(self, "_halt_actions", False):
+                            break
+                        chunk = tcp_hits[off:off + batch_size]
+                        nodes_chunk = [n for _, _, n in chunk]
+                        try:
+                            res = batch_real_delay_test(
+                                nodes_chunk,
+                                str(xray),
+                                str(work),
+                                timeout=min(3.5, float(timeout) if timeout else 3.5),
+                            )
+                        except Exception:
+                            res = {}
+                        for local_i, (lat, gi, n) in enumerate(chunk):
+                            ms = res.get(local_i)
+                            if ms is not None and int(ms) >= 0:
+                                self.nodes[gi]["latency"] = int(ms)
+                                self.nodes[gi]["_latency_kind"] = "real"
+                                real_ok += 1
+                            else:
+                                # TCP 通但代理不通 → 记超时，避免误选
+                                self.nodes[gi]["latency"] = -1
+                                self.nodes[gi]["_latency_kind"] = "tcp_only_fail"
+                                real_fail += 1
+                    if real_ok or real_fail:
+                        self.log("连通校验完成：可用 %d / 不可用 %d（已剔除假延迟）" % (real_ok, real_fail))
+                else:
+                    self.log("未找到 Xray，跳过真实连通校验（仅 TCP）")
+        except Exception as e:
+            try:
+                self.log("连通校验异常：%s" % e)
+            except Exception:
+                pass
+
+        # 重新统计成功数
+        ok = 0
+        for i, n in targets:
+            try:
+                if isinstance(n, dict) and isinstance(n.get("latency"), int) and n["latency"] >= 0:
+                    ok += 1
+            except Exception:
+                pass
 
         elapsed = time.perf_counter() - t_start
         self.log(f"测速完成：成功 {ok}/{total}，耗时 {elapsed:.1f}s")
