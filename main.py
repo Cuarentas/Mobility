@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.21"
+APP_VERSION = "0.29.22"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -716,26 +716,43 @@ def parse_socks(link: str) -> dict | None:
 
 
 def normalize_socks_auth(user: str, password: str):
-    """若用户名是 base64(user:pass) 则拆开。"""
+    """若用户名是 base64(user:pass) 则拆开；兼容 URL 编码。"""
     import base64
-    u = (user or "").strip()
-    p = (password or "").strip()
+    from urllib.parse import unquote
+    u = unquote((user or "").strip())
+    p = unquote((password or "").strip())
     def _try(s):
-        try:
-            pad = s + ("=" * ((4 - len(s) % 4) % 4))
-            dec = base64.b64decode(pad).decode("utf-8", errors="strict")
-            if ":" in dec:
-                a, b = dec.split(":", 1)
-                if a and b:
-                    return a, b
-        except Exception:
+        if not s or len(s) < 4:
             return None
+        # 去空白
+        s = "".join(str(s).split())
+        for candidate in (s, s + "=", s + "==", s + "==="):
+            try:
+                raw = base64.b64decode(candidate, validate=False)
+                dec = raw.decode("utf-8", errors="strict")
+                if ":" in dec:
+                    a, b = dec.split(":", 1)
+                    a, b = a.strip(), b.strip()
+                    if a and b and all(ord(ch) < 128 for ch in a + b):
+                        return a, b
+            except Exception:
+                continue
         return None
+    # user 里是 user:pass 明文
+    if u and (not p) and ":" in u and "@" not in u:
+        a, b = u.split(":", 1)
+        if a and b:
+            return a, b
     if u and (not p or u == p):
         got = _try(u)
         if got:
             return got
     if p and not u:
+        got = _try(p)
+        if got:
+            return got
+    # 若 password 也是 base64(user:pass) 且 user 像乱码
+    if p and u and len(u) > 8:
         got = _try(p)
         if got:
             return got
@@ -1792,9 +1809,17 @@ def build_outbound(node: dict) -> dict:
             raise ValueError("SOCKS 节点缺少地址")
         user = str(node.get("user") or node.get("username") or "").strip()
         password = str(node.get("password") or "").strip()
-        server = {"address": addr, "port": port}
-        if user:
+        user, password = normalize_socks_auth(user, password)
+        server = {"address": addr, "port": int(port)}
+        if user or password:
             server["users"] = [{"user": user, "pass": password}]
+        # Xray socks 可带 version
+        try:
+            ver = str(node.get("version") or "5")
+            if ver in ("4", "5"):
+                server["version"] = ver
+        except Exception:
+            pass
         return {
             "tag": "proxy",
             "protocol": "socks",
@@ -2143,12 +2168,6 @@ class App(ctk.CTk):
         left = ctk.CTkFrame(mid)
         left.pack(side="left", fill="both", expand=True, padx=(0, 6))
 
-        self.group_bar = ctk.CTkFrame(left, fg_color=("gray92", "gray22"), corner_radius=6)
-        self.group_bar.pack(fill="x", padx=6, pady=(4, 0))
-        self._group_bar_btns = {}
-        self._selected_group_view = None
-        self.filter_entry = None
-        self.filter_text = ""
         import tkinter as tk
         from tkinter import ttk
         try:
@@ -2161,11 +2180,25 @@ class App(ctk.CTk):
                       foreground=[("selected", "#FFFFFF")])
         except Exception:
             pass
+        # 使用 grid 保证表格区域占满上部，避免表头沉底
+        left.grid_columnconfigure(0, weight=1)
+        left.grid_rowconfigure(1, weight=1)
+        self.group_bar = ctk.CTkFrame(left, fg_color=("gray92", "gray22"), corner_radius=6)
+        self.group_bar.grid(row=0, column=0, sticky="ew", padx=6, pady=(4, 0))
+        self._group_bar_btns = {}
+        self._selected_group_view = None
+        self.filter_entry = None
+        self.filter_text = ""
         tree_frame = ctk.CTkFrame(left, fg_color="transparent")
-        tree_frame.pack(fill="both", expand=True, padx=6, pady=(4, 8))
+        tree_frame.grid(row=1, column=0, sticky="nsew", padx=6, pady=(4, 8))
+        # ttk 放在原生 tk.Frame 中才能正确 expand（CTkFrame 内直接 pack Treeview 易沉底）
+        host = tk.Frame(tree_frame)
+        host.pack(fill="both", expand=True)
+        host.grid_rowconfigure(0, weight=1)
+        host.grid_columnconfigure(0, weight=1)
         cols = ("type", "name", "address", "port", "net", "group", "delay", "traffic")
         self.node_tree = ttk.Treeview(
-            tree_frame, columns=cols, show="headings", selectmode="browse",
+            host, columns=cols, show="headings", selectmode="browse",
             style="Mobility.Treeview",
         )
         self._tree_sort_col = "delay"
@@ -2178,12 +2211,12 @@ class App(ctk.CTk):
         for cid, text, w in heads:
             self.node_tree.heading(cid, text=text, anchor="w", command=(lambda c=cid: self._sort_tree_by(c)))
             self.node_tree.column(cid, width=w, minwidth=40, stretch=True)
-        ysb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.node_tree.yview)
-        xsb = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.node_tree.xview)
+        ysb = ttk.Scrollbar(host, orient="vertical", command=self.node_tree.yview)
+        xsb = ttk.Scrollbar(host, orient="horizontal", command=self.node_tree.xview)
         self.node_tree.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
-        xsb.pack(side="bottom", fill="x")
-        ysb.pack(side="right", fill="y")
-        self.node_tree.pack(side="left", fill="both", expand=True)
+        self.node_tree.grid(row=0, column=0, sticky="nsew")
+        ysb.grid(row=0, column=1, sticky="ns")
+        xsb.grid(row=1, column=0, sticky="ew")
         self.node_list = tree_frame
         self._node_tree_iids = {}
         self._tree_group_iids = {}
@@ -2421,6 +2454,10 @@ class App(ctk.CTk):
                 left_s, text="系统代理: --", font=("Microsoft YaHei UI", 11)
             )
             self.status_sysproxy_label.pack(side="left", padx=(0, 14))
+            self.status_count_label = ctk.CTkLabel(
+                left_s, text="节点数: 0", font=("Microsoft YaHei UI", 11)
+            )
+            self.status_count_label.pack(side="left", padx=(0, 12))
             self.status_node_label = ctk.CTkLabel(
                 left_s, text="节点: 无", font=("Microsoft YaHei UI", 11), anchor="w"
             )
@@ -5674,6 +5711,12 @@ class App(ctk.CTk):
             self.status_inbound_label.configure(text="本地: socks:%s / http:%s" % (sp, hp))
             en = bool(getattr(self, "is_running", False))
             self.status_sysproxy_label.configure(text=("系统代理: 已设置" if en else "系统代理: 未设置"))
+            try:
+                total = len([x for x in (getattr(self, "nodes", None) or []) if isinstance(x, dict)])
+                if hasattr(self, "status_count_label") and self.status_count_label:
+                    self.status_count_label.configure(text="节点数: %d" % total)
+            except Exception:
+                pass
             n = getattr(self, "current_node", None) or getattr(self, "selected_node", None)
             if isinstance(n, dict):
                 nm = str(n.get("name") or n.get("address") or "节点")[:36]
@@ -8212,6 +8255,19 @@ class App(ctk.CTk):
                     self.current_label.configure(text=self._short_node_text(cn))
             except Exception:
                 pass
+            try:
+                self.update_idletasks()
+                if hasattr(self, "node_tree") and self.node_tree:
+                    self.node_tree.update_idletasks()
+            except Exception:
+                pass
+            try:
+                # 刷新底栏节点数
+                total = len([x for x in (self.nodes or []) if isinstance(x, dict)])
+                if hasattr(self, "status_count_label") and self.status_count_label:
+                    self.status_count_label.configure(text="节点数: %d" % total)
+            except Exception:
+                pass
         except Exception as e:
             try:
                 self.log(f"刷新节点列表失败：{e}")
@@ -8220,6 +8276,12 @@ class App(ctk.CTk):
 
 
     def _sort_tree_by(self, col: str):
+        """表头排序：仅重排当前表格行，不整表刷新、不自动选节点。
+        类型列：先按协议，再按延迟（同协议内延迟升序）。
+        """
+        tree = getattr(self, "node_tree", None)
+        if not tree:
+            return
         try:
             if getattr(self, "_tree_sort_col", None) == col:
                 self._tree_sort_reverse = not bool(getattr(self, "_tree_sort_reverse", False))
@@ -8227,59 +8289,84 @@ class App(ctk.CTk):
                 self._tree_sort_col = col
                 self._tree_sort_reverse = False
             rev = bool(getattr(self, "_tree_sort_reverse", False))
-            sel = getattr(self, "_selected_group_view", None)
-            nodes = list(getattr(self, "nodes", []) or [])
+            col_index = {
+                "type": 0, "name": 1, "address": 2, "port": 3,
+                "net": 4, "group": 5, "delay": 6, "traffic": 7,
+            }.get(col, 0)
 
-            def key_fn(n):
-                if not isinstance(n, dict):
-                    return (1, 0, "")
+            def parse_delay(s):
+                s = str(s or "")
+                if s in ("-", "", "超时", "None"):
+                    return 10 ** 9
+                try:
+                    return int(str(s).replace("ms", "").strip())
+                except Exception:
+                    return 10 ** 9
+
+            def parse_traffic(s):
+                s = str(s or "-")
+                if s in ("-", ""):
+                    return 0
+                try:
+                    if s.endswith("MB"):
+                        return float(s[:-2]) * 1048576
+                    if s.endswith("KB"):
+                        return float(s[:-2]) * 1024
+                    if s.endswith("B"):
+                        return float(s[:-1])
+                except Exception:
+                    return 0
+                return 0
+
+            rows = []
+            for iid in tree.get_children(""):
+                vals = tree.item(iid, "values") or ()
+                rows.append((iid, vals))
+
+            def key_fn(item):
+                iid, vals = item
+                v = vals[col_index] if col_index < len(vals) else ""
+                if col == "type":
+                    # 协议优先，同协议按延迟
+                    d = parse_delay(vals[6] if len(vals) > 6 else "")
+                    return (str(v).upper(), d)
                 if col == "delay":
-                    lat = n.get("latency")
-                    try:
-                        v = int(lat)
-                    except Exception:
-                        v = 10 ** 9
-                    if lat is None:
-                        v = 10 ** 9
-                    elif v < 0:
-                        v = 10 ** 8
-                    return (0, v, "")
+                    return (parse_delay(v),)
                 if col == "port":
                     try:
-                        return (0, int(n.get("port") or 0), "")
+                        return (int(v),)
                     except Exception:
-                        return (0, 0, "")
+                        return (0,)
                 if col == "traffic":
-                    try:
-                        return (0, int(n.get("traffic") or n.get("total_bytes") or 0), "")
-                    except Exception:
-                        return (0, 0, "")
-                val = {
-                    "type": str(n.get("protocol") or ""),
-                    "name": str(n.get("name") or ""),
-                    "address": str(n.get("address") or ""),
-                    "net": str(n.get("network") or n.get("type") or ""),
-                    "group": str(n.get("_group") or n.get("group") or ""),
-                }.get(col, str(n.get(col) or ""))
-                return (0, 0, val.lower())
+                    return (parse_traffic(v),)
+                return (str(v).lower(),)
 
-            if sel:
-                cur, other_before, other_after = [], [], []
-                seen = False
-                for n in nodes:
-                    g = (n.get("_group") or n.get("group") or "").strip() if isinstance(n, dict) else ""
-                    if g == sel:
-                        cur.append(n)
-                        seen = True
-                    elif not seen:
-                        other_before.append(n)
-                    else:
-                        other_after.append(n)
-                cur.sort(key=key_fn, reverse=rev)
-                self.nodes = other_before + cur + other_after
-            else:
-                self.nodes = sorted(nodes, key=key_fn, reverse=rev)
-            self.refresh_node_list(keep_selection=True, resort=False)
+            rows.sort(key=key_fn, reverse=rev)
+            for idx, (iid, _) in enumerate(rows):
+                tree.move(iid, "", idx)
+
+            # 同步 self.nodes 当前组顺序（不触发 refresh）
+            try:
+                meta = getattr(self, "_tree_iid_node", {}) or {}
+                ordered = [meta[i] for i, _ in rows if i in meta and isinstance(meta.get(i), dict)]
+                sel = getattr(self, "_selected_group_view", None)
+                if sel and ordered:
+                    new_list, placed = [], False
+                    for n in list(getattr(self, "nodes", []) or []):
+                        if not isinstance(n, dict):
+                            continue
+                        g = (n.get("_group") or n.get("group") or "").strip()
+                        if g == sel:
+                            if not placed:
+                                new_list.extend(ordered)
+                                placed = True
+                            continue
+                        new_list.append(n)
+                    if not placed:
+                        new_list.extend(ordered)
+                    self.nodes = new_list
+            except Exception:
+                pass
         except Exception as e:
             try:
                 self.log("排序失败：%s" % e)
@@ -9103,7 +9190,11 @@ class App(ctk.CTk):
             try:
                 # 全部测速（_last_tested_group 为空）时跨组选最低延迟
                 fg = not bool((getattr(self, "_last_tested_group", None) or "").strip())
-                self.select_best(force_global=fg)
+                self._allow_auto_pick = True
+                try:
+                    self.select_best(force_global=fg)
+                finally:
+                    self._allow_auto_pick = False
             except Exception:
                 pass
             # 存盘放到后台，避免卡住 UI
@@ -9128,6 +9219,9 @@ class App(ctk.CTk):
             self.after(0, lambda: self.test_filter_btn.configure(state="normal"))
 
     def select_best(self, force_global: bool = False):
+        # 仅测速完成后允许自动优选；其它刷新/排序禁止改选节点
+        if not getattr(self, "_allow_auto_pick", False):
+            return
         if not self.nodes:
             self.log("没有节点可选")
             return
