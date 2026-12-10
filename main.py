@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.28"
+APP_VERSION = "0.29.29"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1484,6 +1484,32 @@ def batch_real_delay_test(nodes, xray_path, work_dir, timeout=5.0, log_fn=None):
 
 
 
+
+_IPV6_OK = None
+
+def has_ipv6_connectivity(force: bool = False) -> bool:
+    """检测本机是否具备可用 IPv6（无路由时 IPv6 测速全超时属正常）。"""
+    global _IPV6_OK
+    if _IPV6_OK is not None and not force:
+        return bool(_IPV6_OK)
+    ok = False
+    try:
+        s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+        try:
+            s.settimeout(0.6)
+            s.connect(("2606:4700:4700::1111", 53))
+            ok = True
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
+    except Exception:
+        ok = False
+    _IPV6_OK = ok
+    return ok
+
+
 def is_private_ip(host: str) -> bool:
     """判断是否为内网/保留地址（MASQUE 常见 172.16.0.2 占位）。"""
     try:
@@ -1522,6 +1548,8 @@ def tcp_ping(host: str, port: int, timeout: float = TEST_TIMEOUT) -> int | None:
         host = str(host or "").strip().strip("[]").strip()
         # 清理异常截断
         if not host or host.endswith(":") and host.count(":") == 1:
+            return None
+        if host.count(":") >= 2 and not has_ipv6_connectivity():
             return None
         port = int(port)
         if not host or port <= 0:
@@ -7189,25 +7217,26 @@ class App(ctk.CTk):
             pass
 
     def _on_window_map(self, event=None):
-
-        """从最小化恢复时避免强制重绘节点列表（忽略子控件 Map）。"""
+        """从最小化恢复时避免强制重绘（忽略子控件 Map）。"""
         try:
             if event is not None and getattr(event, "widget", None) is not self:
                 return
         except Exception:
             pass
-        # 保持挂起一小段时间，防止 Map 触发连锁 refresh 闪烁
         try:
             self._suspend_ui_refresh = True
+            self._restoring_window = True
             def _release():
                 try:
+                    self._restoring_window = False
                     self._suspend_ui_refresh = False
                 except Exception:
                     pass
-            self.after(300, _release)
+            self.after(900, _release)
         except Exception:
             try:
                 self._suspend_ui_refresh = False
+                self._restoring_window = False
             except Exception:
                 pass
 
@@ -7230,7 +7259,11 @@ class App(ctk.CTk):
                     pass
             try:
                 self.lift()
-                self.focus_force()
+            except Exception:
+                pass
+            try:
+                # 延迟聚焦，减少恢复瞬间整窗重绘闪烁
+                self.after(50, lambda: self.focus_force())
             except Exception:
                 pass
             try:
@@ -7239,7 +7272,7 @@ class App(ctk.CTk):
                         self._suspend_ui_refresh = False
                     except Exception:
                         pass
-                self.after(200, _resume)
+                self.after(900, _resume)
             except Exception:
                 self._suspend_ui_refresh = False
         try:
@@ -8014,7 +8047,7 @@ class App(ctk.CTk):
 
     def refresh_node_list(self, keep_selection: bool = True, resort: bool = False):
         """刷新节点列表：按订阅分组 + 拖拽排序。必须在主线程调用。"""
-        if getattr(self, "_suspend_ui_refresh", False):
+        if getattr(self, "_suspend_ui_refresh", False) or getattr(self, "_restoring_window", False):
             return
         if getattr(self, "_switching_node", False) or getattr(self, "_failover_running", False):
             try:
@@ -8243,7 +8276,7 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
-            def _short_gname(g: str, limit: int = 16) -> str:
+            def _short_gname(g: str, limit: int = 10) -> str:
                 s = str(g or "")
                 tag = ""
                 for pfx, tg in (
@@ -8306,8 +8339,8 @@ class App(ctk.CTk):
                         b = ctk.CTkButton(
                             bar,
                             text="%s(%d)" % (_short_gname(g), cnt),
-                            width=92,
-                            height=28,
+                            width=72,
+                            height=26,
                             fg_color=("#F59E0B", "#D97706") if active else ("gray75", "gray30"),
                             text_color=("white", "white") if active else ("gray10", "gray90"),
                             font=("Microsoft YaHei UI", 11),
@@ -9354,6 +9387,13 @@ class App(ctk.CTk):
         workers = min(chosen, max(1, total))
         timeout = float(getattr(self, "test_timeout", DEFAULT_TEST_TIMEOUT) or DEFAULT_TEST_TIMEOUT)
         self.log(f"开始并行测速：{total} 个节点，并发 {workers}，超时 {timeout}s")
+        try:
+            if not has_ipv6_connectivity():
+                if not getattr(self, "_logged_no_ipv6", False):
+                    self.log("提示：本机无可用 IPv6，已跳过 IPv6 地址测速（属网络环境，非故障）")
+                    self._logged_no_ipv6 = True
+        except Exception:
+            pass
         # 测速期间挂起列表重建，避免滚动/刷新卡顿
         self._suspend_ui_refresh = True
         t_start = time.perf_counter()
