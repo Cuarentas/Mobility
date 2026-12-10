@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.20"
+APP_VERSION = "0.29.21"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -697,19 +697,49 @@ def parse_socks(link: str) -> dict | None:
         password = unquote(u.password or "")
         q = {k: (v[0] if v else "") for k, v in parse_qs(u.query).items()}
         name = unquote(u.fragment) if u.fragment else ("%s:%s" % (host, port))
+        _u = user or q.get("user") or q.get("username") or ""
+        _p = password or q.get("pass") or q.get("password") or ""
+        _u, _p = normalize_socks_auth(_u, _p)
         return {
             "protocol": "socks",
             "name": name or host,
             "address": host,
             "port": port,
-            "user": user or q.get("user") or q.get("username") or "",
-            "username": user or q.get("user") or q.get("username") or "",
-            "password": password or q.get("pass") or q.get("password") or "",
+            "user": _u,
+            "username": _u,
+            "password": _p,
             "version": version,
             "udp": str(q.get("udp", "true")).lower() not in ("0", "false", "no"),
         }
     except Exception:
         return None
+
+
+def normalize_socks_auth(user: str, password: str):
+    """若用户名是 base64(user:pass) 则拆开。"""
+    import base64
+    u = (user or "").strip()
+    p = (password or "").strip()
+    def _try(s):
+        try:
+            pad = s + ("=" * ((4 - len(s) % 4) % 4))
+            dec = base64.b64decode(pad).decode("utf-8", errors="strict")
+            if ":" in dec:
+                a, b = dec.split(":", 1)
+                if a and b:
+                    return a, b
+        except Exception:
+            return None
+        return None
+    if u and (not p or u == p):
+        got = _try(u)
+        if got:
+            return got
+    if p and not u:
+        got = _try(p)
+        if got:
+            return got
+    return u, p
 
 
 def parse_hysteria2(link: str) -> dict | None:
@@ -1034,6 +1064,7 @@ def parse_clash_proxies(text: str) -> list:
         elif typ in ("socks", "socks5", "socks4"):
             _su = fields.get("username") or fields.get("user") or ""
             _sp = fields.get("password") or fields.get("pass") or ""
+            _su, _sp = normalize_socks_auth(_su, _sp)
             node = {
                 "protocol": "socks",
                 "name": name,
@@ -2112,29 +2143,17 @@ class App(ctk.CTk):
         left = ctk.CTkFrame(mid)
         left.pack(side="left", fill="both", expand=True, padx=(0, 6))
 
-        search_row = ctk.CTkFrame(left, fg_color="transparent")
-        search_row.pack(fill="x", padx=8, pady=6)
-        self.filter_entry = ctk.CTkEntry(search_row, height=28, placeholder_text="搜索名称/地址/协议/备注/标签（回车搜索）")
-        self.filter_entry.pack(side="left", fill="x", expand=True)
-        self.filter_entry.bind("<Return>", lambda e: self.apply_node_filter())
-        self.filter_entry.bind("<KP_Enter>", lambda e: self.apply_node_filter())
-        self.filter_entry.bind("<Down>", lambda e: self._nav_nodes(1))
-        self.filter_entry.bind("<Up>", lambda e: self._nav_nodes(-1))
-        self.filter_clear_btn = ctk.CTkButton(search_row, text="清除", width=56, height=28, command=self.clear_node_filter)
-        self.filter_clear_btn.pack(side="left", padx=(6, 0))
-
-        self.node_count_label = ctk.CTkLabel(left, text="节点：0", font=("Microsoft YaHei UI", 12),
-                                             text_color=("gray40", "gray60"))
-        self.node_count_label.pack(anchor="w", padx=10)
-
+        self.group_bar = ctk.CTkFrame(left, fg_color=("gray92", "gray22"), corner_radius=6)
+        self.group_bar.pack(fill="x", padx=6, pady=(4, 0))
+        self._group_bar_btns = {}
+        self._selected_group_view = None
+        self.filter_entry = None
+        self.filter_text = ""
         import tkinter as tk
         from tkinter import ttk
-        style = ttk.Style()
         try:
+            style = ttk.Style()
             style.theme_use("clam")
-        except Exception:
-            pass
-        try:
             style.configure("Mobility.Treeview", rowheight=26, font=("Microsoft YaHei UI", 10))
             style.configure("Mobility.Treeview.Heading", font=("Microsoft YaHei UI", 10, "bold"))
             style.map("Mobility.Treeview",
@@ -2142,34 +2161,29 @@ class App(ctk.CTk):
                       foreground=[("selected", "#FFFFFF")])
         except Exception:
             pass
-        # 分组栏：满宽后自动换到下一行（类似 v2rayN）
-        self.group_bar = ctk.CTkFrame(left, fg_color=("gray92", "gray22"), corner_radius=6)
-        self.group_bar.pack(fill="x", padx=6, pady=(4, 0))
-        self._group_bar_btns = {}
-        self._selected_group_view = None
         tree_frame = ctk.CTkFrame(left, fg_color="transparent")
         tree_frame.pack(fill="both", expand=True, padx=6, pady=(4, 8))
-        cols = ("type", "name", "address", "port", "net", "group", "delay")
+        cols = ("type", "name", "address", "port", "net", "group", "delay", "traffic")
         self.node_tree = ttk.Treeview(
-            tree_frame, columns=cols, show="tree headings", selectmode="browse",
-            style="Mobility.Treeview", height=18,
+            tree_frame, columns=cols, show="headings", selectmode="browse",
+            style="Mobility.Treeview",
         )
-        self.node_tree.heading("#0", text="#", anchor="w")
-        self.node_tree.column("#0", width=44, minwidth=36, stretch=False)
-        for cid, text, w in [
-            ("type", "类型", 72), ("name", "别名", 180), ("address", "地址", 130),
-            ("port", "端口", 58), ("net", "传输", 64), ("group", "分组", 120), ("delay", "延迟", 64),
-        ]:
-            self.node_tree.heading(cid, text=text, anchor="w")
+        self._tree_sort_col = "delay"
+        self._tree_sort_reverse = False
+        heads = [
+            ("type", "类型", 70), ("name", "别名", 170), ("address", "地址", 120),
+            ("port", "端口", 56), ("net", "传输", 60), ("group", "分组", 110),
+            ("delay", "延迟", 60), ("traffic", "流量", 70),
+        ]
+        for cid, text, w in heads:
+            self.node_tree.heading(cid, text=text, anchor="w", command=(lambda c=cid: self._sort_tree_by(c)))
             self.node_tree.column(cid, width=w, minwidth=40, stretch=True)
         ysb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.node_tree.yview)
         xsb = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.node_tree.xview)
         self.node_tree.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
-        self.node_tree.grid(row=0, column=0, sticky="nsew")
-        ysb.grid(row=0, column=1, sticky="ns")
-        xsb.grid(row=1, column=0, sticky="ew")
-        tree_frame.grid_rowconfigure(0, weight=1)
-        tree_frame.grid_columnconfigure(0, weight=1)
+        xsb.pack(side="bottom", fill="x")
+        ysb.pack(side="right", fill="y")
+        self.node_tree.pack(side="left", fill="both", expand=True)
         self.node_list = tree_frame
         self._node_tree_iids = {}
         self._tree_group_iids = {}
@@ -2701,7 +2715,7 @@ class App(ctk.CTk):
         box.pack(fill="both", expand=True, padx=12, pady=12)
         keys = [
             ("名称", "name"), ("协议", "protocol"), ("地址", "address"), ("端口", "port"),
-            ("用户名", "user"), ("用户名", "username"), ("UUID/密码", "uuid"), ("密码", "password"),
+            ("用户名", "user"), ("用户名", "username"), ("密码", "password"), ("UUID", "uuid"),
             ("加密", "encryption"),
             ("传输", "network"), ("安全", "security"), ("TLS", "tls"),
             ("SNI", "sni"), ("Host", "host"),
@@ -3368,8 +3382,16 @@ class App(ctk.CTk):
             return
         if not new_base or not str(new_base).strip():
             return
-        is_local = old_g.startswith("本地") or bool(node.get("from_local"))
-        new_g = normalize_group_name(str(new_base).strip(), local=is_local)
+        is_local = old_g.startswith("本地")
+        try:
+            new_g = normalize_group_name(str(new_base).strip(), local=is_local)
+        except Exception:
+            prefix = "本地：" if is_local else "在线："
+            nb = str(new_base).strip()
+            new_g = nb if nb.startswith(("本地", "在线", "单节点", "收藏")) else (prefix + nb)
+        if not new_g:
+            self.log("新分组名无效")
+            return
         cnt = 0
         for n in self.nodes or []:
             if not isinstance(n, dict):
@@ -3379,9 +3401,32 @@ class App(ctk.CTk):
                 n["_group"] = new_g
                 n["group"] = new_g
                 cnt += 1
+        try:
+            body_old, body_new = old_g, new_g
+            for pref in ("在线：", "在线:", "本地：", "本地:"):
+                if body_old.startswith(pref):
+                    body_old = body_old[len(pref):]
+                if body_new.startswith(pref):
+                    body_new = body_new[len(pref):]
+            for s in getattr(self, "subscriptions", []) or []:
+                if isinstance(s, dict) and (s.get("name") or "") in (body_old, old_g):
+                    s["name"] = body_new
+        except Exception:
+            pass
+        if getattr(self, "_selected_group_view", None) == old_g:
+            self._selected_group_view = new_g
+        if getattr(self, "_active_test_group", None) == old_g:
+            self._active_test_group = new_g
         self.group_nodes_by_sub = True
-        self.refresh_node_list(keep_selection=True)
-        self.save_settings()
+        try:
+            self.save_settings()
+        except Exception:
+            pass
+        try:
+            self.refresh_sub_select()
+        except Exception:
+            pass
+        self.refresh_node_list(keep_selection=True, resort=False)
         if getattr(self, "_selected_group_view", None) == old_g:
             self._selected_group_view = new_g
         if getattr(self, "_active_test_group", None) == old_g:
@@ -7605,14 +7650,13 @@ class App(ctk.CTk):
         return "break"
 
     def apply_node_filter(self):
-        self.filter_text = self.filter_entry.get() if hasattr(self, "filter_entry") else ""
-        self.refresh_node_list(keep_selection=True)
         try:
-            if hasattr(self, "filter_entry"):
-                self.filter_entry.delete(0, "end")
-            self.filter_text = ""
+            fe = getattr(self, "filter_entry", None)
+            self.filter_text = fe.get() if fe is not None else ""
         except Exception:
-            pass
+            self.filter_text = ""
+        self.refresh_node_list(keep_selection=True)
+        self.filter_text = ""
 
     def clear_node_filter(self):
         if hasattr(self, "filter_entry"):
@@ -7849,7 +7893,7 @@ class App(ctk.CTk):
 
             if not nodes:
                 try:
-                    self.node_count_label.configure(text="节点：0")
+                    pass
                 except Exception:
                     pass
                 empty = ctk.CTkLabel(
@@ -7876,7 +7920,7 @@ class App(ctk.CTk):
 
             kw = ""
             try:
-                kw = (self.filter_entry.get() or "").strip().lower()
+                kw = (getattr(self, "filter_text", None) or "").strip().lower()
             except Exception:
                 kw = ""
 
@@ -8124,18 +8168,26 @@ class App(ctk.CTk):
                 net = str(n.get("network") or n.get("type") or "-")
                 grp = _short_gname(str(n.get("_group") or n.get("group") or sel or ""))
                 iid = "n:%d" % seq
+                def _traf(nn):
+                    b = nn.get("traffic") or nn.get("total_bytes") or 0
+                    try:
+                        b = int(b)
+                    except Exception:
+                        b = 0
+                    if b <= 0:
+                        return "-"
+                    if b < 1024:
+                        return "%dB" % b
+                    if b < 1048576:
+                        return "%.1fKB" % (b / 1024.0)
+                    return "%.2fMB" % (b / 1048576.0)
+                vals = (proto, str(n.get("name") or lb), addr, port_s, net, grp, _delay_text(n), _traf(n))
                 try:
-                    tree.insert(
-                        "", "end", iid=iid, text=str(seq),
-                        values=(proto, str(n.get("name") or lb), addr, port_s, net, grp, _delay_text(n)),
-                    )
+                    tree.insert("", "end", iid=iid, values=vals)
                 except Exception:
                     iid = "n:%d:%d" % (seq, seq * 17)
                     try:
-                        tree.insert(
-                            "", "end", iid=iid, text=str(seq),
-                            values=(proto, str(n.get("name") or lb), addr, port_s, net, grp, _delay_text(n)),
-                        )
+                        tree.insert("", "end", iid=iid, values=vals)
                     except Exception:
                         continue
                 self._tree_iid_node[iid] = n
@@ -8147,7 +8199,7 @@ class App(ctk.CTk):
                 shown += 1
 
             try:
-                self.node_count_label.configure(text=f"节点：{shown}/{len(self.nodes)}")
+                pass
             except Exception:
                 pass
             try:
@@ -8163,6 +8215,74 @@ class App(ctk.CTk):
         except Exception as e:
             try:
                 self.log(f"刷新节点列表失败：{e}")
+            except Exception:
+                pass
+
+
+    def _sort_tree_by(self, col: str):
+        try:
+            if getattr(self, "_tree_sort_col", None) == col:
+                self._tree_sort_reverse = not bool(getattr(self, "_tree_sort_reverse", False))
+            else:
+                self._tree_sort_col = col
+                self._tree_sort_reverse = False
+            rev = bool(getattr(self, "_tree_sort_reverse", False))
+            sel = getattr(self, "_selected_group_view", None)
+            nodes = list(getattr(self, "nodes", []) or [])
+
+            def key_fn(n):
+                if not isinstance(n, dict):
+                    return (1, 0, "")
+                if col == "delay":
+                    lat = n.get("latency")
+                    try:
+                        v = int(lat)
+                    except Exception:
+                        v = 10 ** 9
+                    if lat is None:
+                        v = 10 ** 9
+                    elif v < 0:
+                        v = 10 ** 8
+                    return (0, v, "")
+                if col == "port":
+                    try:
+                        return (0, int(n.get("port") or 0), "")
+                    except Exception:
+                        return (0, 0, "")
+                if col == "traffic":
+                    try:
+                        return (0, int(n.get("traffic") or n.get("total_bytes") or 0), "")
+                    except Exception:
+                        return (0, 0, "")
+                val = {
+                    "type": str(n.get("protocol") or ""),
+                    "name": str(n.get("name") or ""),
+                    "address": str(n.get("address") or ""),
+                    "net": str(n.get("network") or n.get("type") or ""),
+                    "group": str(n.get("_group") or n.get("group") or ""),
+                }.get(col, str(n.get(col) or ""))
+                return (0, 0, val.lower())
+
+            if sel:
+                cur, other_before, other_after = [], [], []
+                seen = False
+                for n in nodes:
+                    g = (n.get("_group") or n.get("group") or "").strip() if isinstance(n, dict) else ""
+                    if g == sel:
+                        cur.append(n)
+                        seen = True
+                    elif not seen:
+                        other_before.append(n)
+                    else:
+                        other_after.append(n)
+                cur.sort(key=key_fn, reverse=rev)
+                self.nodes = other_before + cur + other_after
+            else:
+                self.nodes = sorted(nodes, key=key_fn, reverse=rev)
+            self.refresh_node_list(keep_selection=True, resort=False)
+        except Exception as e:
+            try:
+                self.log("排序失败：%s" % e)
             except Exception:
                 pass
 
@@ -8943,7 +9063,7 @@ class App(ctk.CTk):
         self.log(f"测速完成：成功 {ok}/{total}，耗时 {elapsed:.1f}s")
         # 测速后按延迟排序（拖拽后的顺序仅在未重新测速时保留）
         if ok < total:
-            self.log("提示：延迟为经核心访问 generate_204 的真实 HTTP 耗时；失败时回退 TCP；Hy2/TUIC 请用对应核心验证")
+            pass
 
         ranked = sorted(
             [n for n in self.nodes if isinstance(n.get("latency"), int) and n["latency"] >= 0],
