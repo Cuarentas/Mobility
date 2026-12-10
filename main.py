@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.32"
+APP_VERSION = "0.29.33"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1990,7 +1990,7 @@ class App(ctk.CTk):
         self.log_file = self.logs_dir / "xray.log"
         self.app_log_file = self.logs_dir / "mobility.log"
         self.settings_path = self.base_dir / "Subscribe.json"
-        self.log_level = "调试"
+        self.log_level = "警告"
 
         self.xray_process = None
         self.singbox_process = None
@@ -9952,13 +9952,14 @@ class App(ctk.CTk):
             dns_servers = [x.strip() for x in str(raw).split(",") if x.strip()]
         log_level_label = self._safe_widget_get("loglevel_combo", None)
         if log_level_label is None:
-            log_level_label = getattr(self, "log_level", "调试") or "调试"
+            log_level_label = getattr(self, "log_level", "警告") or "警告"
         log_level = LOG_LEVEL_MAP.get(log_level_label, "warning") if isinstance(LOG_LEVEL_MAP, dict) else "warning"
 
+        # access 写盘会严重拖慢每个连接；与 v2rayN 一致默认关闭访问日志
         config = {
             "log": {
-                "loglevel": log_level,
-                "access": str(getattr(self, "logs_dir", self.core_dir) / "xray-access.log"),
+                "loglevel": log_level if log_level in ("warning", "error", "info", "debug") else "warning",
+                "access": "none",
                 "error": str(getattr(self, "logs_dir", self.core_dir) / "xray-error.log"),
             },
             "inbounds": [
@@ -9968,19 +9969,27 @@ class App(ctk.CTk):
                     "listen": listen_ip,
                     "protocol": "socks",
                     "settings": {"udp": True},
-                    "sniffing": {"enabled": True, "routeOnly": False, "destOverride": ["http", "tls", "quic"]},
+                    "sniffing": {
+                        "enabled": True,
+                        "routeOnly": True,
+                        "destOverride": ["http", "tls", "quic"],
+                    },
                 },
                 {
                     "tag": "http",
                     "port": http_port,
                     "listen": listen_ip,
                     "protocol": "http",
-                    "sniffing": {"enabled": True, "routeOnly": False, "destOverride": ["http", "tls", "quic"]},
+                    "sniffing": {
+                        "enabled": True,
+                        "routeOnly": True,
+                        "destOverride": ["http", "tls", "quic"],
+                    },
                 },
             ],
             "outbounds": outbounds,
             "routing": {
-                "domainStrategy": "AsIs",
+                "domainStrategy": "IPIfNonMatch",
                 "rules": self.build_routing_rules(),
             },
         }
@@ -10812,7 +10821,8 @@ class App(ctk.CTk):
 
             def _apply():
                 try:
-                    if hasattr(self, "stat_up_label"):
+                    light_only = bool(getattr(self, "_light_traffic_only", False))
+                    if hasattr(self, "stat_up_label") and not light_only:
                         up_mbps = (speed_up * 8) / 1_000_000
                         down_mbps = (speed_down * 8) / 1_000_000
                         self.stat_up_label.configure(
@@ -10874,6 +10884,10 @@ class App(ctk.CTk):
                     pass
                 finally:
                     self._stats_busy = False
+                    try:
+                        self._light_traffic_only = False
+                    except Exception:
+                        pass
             self.after(0, _apply)
         except Exception:
             self._stats_busy = False
@@ -10930,9 +10944,21 @@ class App(ctk.CTk):
                 if getattr(self, "live_stats_enabled", False):
                     if not getattr(self, "_stats_busy", False):
                         self._stats_busy = True
+                        self._light_traffic_only = False
                         Thread(target=self._sample_stats_worker, daemon=True).start()
+                elif getattr(self, "is_running", False):
+                    try:
+                        import time as _t
+                        last = float(getattr(self, "_light_traffic_ts", 0) or 0)
+                        if _t.time() - last >= 20 and not getattr(self, "_stats_busy", False):
+                            self._light_traffic_ts = _t.time()
+                            self._stats_busy = True
+                            self._light_traffic_only = True
+                            Thread(target=self._sample_stats_worker, daemon=True).start()
+                    except Exception:
+                        pass
                 else:
-                    # 未开启实时统计：不采样、不刷网速，避免后台线程拖慢界面
+                    pass
                     try:
                         if hasattr(self, "stat_up_label"):
                             self.stat_up_label.configure(text="↑ --")
@@ -11365,20 +11391,21 @@ class App(ctk.CTk):
             "external-controller": "127.0.0.1:9090",
             "secret": "",
             "mode": clash_mode,
-            "log-level": "info",
+            "log-level": "warning",
             "ipv6": False,
             "unified-delay": True,
             "tcp-concurrent": True,
             "find-process-mode": "off",
-            # 使用 core 目录下 geoip.dat / geosite.dat（与 Xray 共用）
             "geodata-mode": True,
             "geo-auto-update": False,
             "dns": {
                 "enable": True,
                 "ipv6": False,
-                "enhanced-mode": "redir-host",
+                "enhanced-mode": "fake-ip",
+                "fake-ip-range": "198.18.0.1/16",
+                "fake-ip-filter": ["*.lan", "localhost", "*.local", "geosite:cn", "geosite:private"],
                 "default-nameserver": ["223.5.5.5", "119.29.29.29"],
-                "nameserver": ["223.5.5.5", "119.29.29.29", "1.1.1.1"],
+                "nameserver": ["https://dns.alidns.com/dns-query", "https://1.1.1.1/dns-query"],
                 "proxy-server-nameserver": ["223.5.5.5", "119.29.29.29"],
                 "nameserver-policy": {
                     "geosite:cn": ["223.5.5.5", "119.29.29.29"],
