@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.34"
+APP_VERSION = "0.29.35"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2361,27 +2361,27 @@ class App(ctk.CTk):
         right.pack(fill="both", expand=True)
         ctk.CTkLabel(right, text="⚙ 设置", font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w", padx=8, pady=(6, 6))
 
-        self.tray_check = ctk.CTkSwitch(right, text="关闭到托盘", command=self.on_tray_option, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
+        self.tray_check = ctk.CTkSwitch(right, text="关闭到托盘", command=self.on_tray_option)
         self.tray_check.select()
         self.tray_check.pack(anchor="w", padx=8, pady=6)
-        self.autostart_check = ctk.CTkSwitch(right, text="开机自启", command=self.on_autostart_option, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
+        self.autostart_check = ctk.CTkSwitch(right, text="开机自启", command=self.on_autostart_option)
         self.autostart_check.pack(anchor="w", padx=8, pady=6)
-        self.autoconnect_check = ctk.CTkSwitch(right, text="启动自动连接", command=self.on_autoconnect_option, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
+        self.autoconnect_check = ctk.CTkSwitch(right, text="启动自动连接", command=self.on_autoconnect_option)
         self.autoconnect_check.pack(anchor="w", padx=8, pady=6)
-        self.minimized_check = ctk.CTkSwitch(right, text="启动后最小化", command=self.on_minimized_option, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
+        self.minimized_check = ctk.CTkSwitch(right, text="启动后最小化", command=self.on_minimized_option)
         self.minimized_check.pack(anchor="w", padx=8, pady=6)
-        self.lan_check = ctk.CTkSwitch(right, text="允许局域网", command=self.on_lan_option, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
+        self.lan_check = ctk.CTkSwitch(right, text="允许局域网", command=self.on_lan_option)
         self.lan_check.pack(anchor="w", padx=8, pady=6)
-        self.tun_check = ctk.CTkSwitch(right, text="TUN 模式", command=self.on_tun_toggle, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
+        self.tun_check = ctk.CTkSwitch(right, text="TUN 模式", command=self.on_tun_toggle)
         self.tun_check.pack(anchor="w", padx=8, pady=6)
-        self.health_check = ctk.CTkSwitch(right, text="节点健康巡检", command=self.on_health_check_option, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
+        self.health_check = ctk.CTkSwitch(right, text="节点健康巡检", command=self.on_health_check_option)
         self.health_check.pack(anchor="w", padx=8, pady=6)
         if getattr(self, "health_check_enabled", True):
             try:
                 self.health_check.select()
             except Exception:
                 pass
-        self.notify_check = ctk.CTkSwitch(right, text="重要事件通知", command=self.on_notify_option, progress_color="#7C3AED", fg_color="#3B82F6", button_color="#E5E7EB", button_hover_color="#FFFFFF")
+        self.notify_check = ctk.CTkSwitch(right, text="重要事件通知", command=self.on_notify_option)
         self.notify_check.pack(anchor="w", padx=8, pady=6)
         if getattr(self, "notify_enabled", True):
             try:
@@ -7230,39 +7230,36 @@ class App(ctk.CTk):
             pass
 
     def _on_window_map(self, event=None):
-        """从最小化恢复时避免强制重绘（忽略子控件 Map）。"""
+        """最小化恢复：不做挂起/重绘，避免黑屏。"""
         try:
             if event is not None and getattr(event, "widget", None) is not self:
                 return
         except Exception:
-            pass
+            return
         try:
-            self._suspend_ui_refresh = True
-            self._restoring_window = True
-            def _release():
-                try:
-                    self._restoring_window = False
-                    self._suspend_ui_refresh = False
-                except Exception:
-                    pass
-            self.after(900, _release)
+            self._restoring_window = False
+            self._suspend_ui_refresh = False
         except Exception:
+            pass
+
+    def _on_window_unmap(self, event=None):
+        try:
+            if event is not None and getattr(event, "widget", None) is not self:
+                return
+        except Exception:
+            return
+
+
+    def tray_show_window(self, icon=None, item=None):
+        def _do():
             try:
                 self._suspend_ui_refresh = False
                 self._restoring_window = False
             except Exception:
                 pass
-
-    def tray_show_window(self, icon=None, item=None):
-
-        def _do():
-            # 轻量恢复，避免最小化再打开时整表刷新导致卡顿闪烁
             try:
-                self._suspend_ui_refresh = True
-            except Exception:
-                pass
-            try:
-                if self.state() == "withdrawn":
+                st = str(self.state() or "")
+                if st in ("withdrawn", "iconic"):
                     self.deiconify()
                 self.state("normal")
             except Exception:
@@ -7274,20 +7271,6 @@ class App(ctk.CTk):
                 self.lift()
             except Exception:
                 pass
-            try:
-                # 延迟聚焦，减少恢复瞬间整窗重绘闪烁
-                self.after(50, lambda: self.focus_force())
-            except Exception:
-                pass
-            try:
-                def _resume():
-                    try:
-                        self._suspend_ui_refresh = False
-                    except Exception:
-                        pass
-                self.after(900, _resume)
-            except Exception:
-                self._suspend_ui_refresh = False
         try:
             self.after(0, _do)
         except Exception:
@@ -10648,15 +10631,19 @@ class App(ctk.CTk):
     def _query_mihomo_traffic(self):
         """Mihomo external-controller 累计流量 (up, down)。"""
         try:
-            if not getattr(self, "mihomo_process", None) or self.mihomo_process.poll() is not None:
-                return None
+            proc = getattr(self, "mihomo_process", None)
+            if proc is not None:
+                try:
+                    if proc.poll() is not None:
+                        return None
+                except Exception:
+                    pass
             import urllib.request
-            # connections 接口含 downloadTotal / uploadTotal
             req = urllib.request.Request(
                 "http://127.0.0.1:9090/connections",
                 headers={"User-Agent": "Mobility"},
             )
-            with urllib.request.urlopen(req, timeout=1.2) as resp:
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
                 data = json.loads(resp.read().decode("utf-8", errors="ignore") or "{}")
             if not isinstance(data, dict):
                 return None
@@ -10819,7 +10806,18 @@ class App(ctk.CTk):
 
     def _sample_stats_worker(self):
         try:
-            tr = self._query_xray_traffic()
+            tr = None
+            core = str(getattr(self, "current_core", "") or getattr(self, "core_name", "") or "").lower()
+            if "mihomo" in core or "clash" in core or "meta" in core:
+                try:
+                    tr = self._query_mihomo_traffic()
+                except Exception:
+                    tr = None
+            if not tr:
+                try:
+                    tr = self._query_xray_traffic()
+                except Exception:
+                    tr = None
             if not tr:
                 try:
                     tr = self._query_mihomo_traffic()
@@ -10878,34 +10876,41 @@ class App(ctk.CTk):
                             text=f"↓ {self._fmt_bytes(speed_down)}/s ({down_mbps:.2f} Mbps)"
                         )
                         self.stat_total_label.configure(text=f"流量 {self._fmt_bytes(total)}")
-                        # 刷新当前节点流量列
-                        try:
-                            cn = getattr(self, "current_node", None)
-                            tree = getattr(self, "node_tree", None)
-                            if isinstance(cn, dict) and tree is not None:
+                    # 节点流量列：轻量模式也更新
+                    try:
+                        cn = getattr(self, "current_node", None)
+                        tree = getattr(self, "node_tree", None)
+                        if isinstance(cn, dict) and tree is not None:
+                            iid = None
+                            try:
+                                iid = (getattr(self, "_node_tree_iids", {}) or {}).get(node_key(cn))
+                            except Exception:
                                 iid = None
+                            if not iid:
                                 try:
-                                    iid = (getattr(self, "_node_tree_iids", {}) or {}).get(node_key(cn))
+                                    sel = tree.selection()
+                                    if sel:
+                                        iid = sel[0]
                                 except Exception:
-                                    iid = None
-                                if iid and tree.exists(iid):
-                                    vals = list(tree.item(iid, "values") or [])
-                                    if len(vals) >= 8:
-                                        b = int(cn.get("traffic") or cn.get("total_bytes") or 0)
-                                        if b >= 1024 * 1024:
-                                            traf_s = "%.2f MB" % (b / 1048576.0)
-                                        elif b >= 10 * 1024:
-                                            traf_s = "%.2f MB" % (b / 1048576.0)
-                                        elif b >= 1024:
-                                            traf_s = "%.1f KB" % (b / 1024.0)
-                                        elif b > 0:
-                                            traf_s = "%d B" % b
-                                        else:
-                                            traf_s = "-"
-                                        vals[7] = traf_s
-                                        tree.item(iid, values=vals)
-                        except Exception:
-                            pass
+                                    pass
+                            if iid and tree.exists(iid):
+                                vals = list(tree.item(iid, "values") or [])
+                                if len(vals) >= 8:
+                                    b = int(cn.get("traffic") or cn.get("total_bytes") or 0)
+                                    if b >= 1024 * 1024:
+                                        traf_s = "%.2f MB" % (b / 1048576.0)
+                                    elif b >= 10 * 1024:
+                                        traf_s = "%.2f MB" % (b / 1048576.0)
+                                    elif b >= 1024:
+                                        traf_s = "%.1f KB" % (b / 1024.0)
+                                    elif b > 0:
+                                        traf_s = "%d B" % b
+                                    else:
+                                        traf_s = "-"
+                                    vals[7] = traf_s
+                                    tree.item(iid, values=vals)
+                    except Exception:
+                        pass
                         try:
                             self._update_tray_speed_title(
                                 f"{self._fmt_bytes(speed_up)}/s",
@@ -10996,7 +11001,7 @@ class App(ctk.CTk):
                     try:
                         import time as _t
                         last = float(getattr(self, "_light_traffic_ts", 0) or 0)
-                        if _t.time() - last >= 12 and not getattr(self, "_stats_busy", False):
+                        if _t.time() - last >= 8 and not getattr(self, "_stats_busy", False):
                             self._light_traffic_ts = _t.time()
                             self._stats_busy = True
                             self._light_traffic_only = True
@@ -11033,7 +11038,7 @@ class App(ctk.CTk):
                     self.stat_mem_label.configure(text="内存 --")
         except Exception:
             pass
-        self.after(3500 if getattr(self, "live_stats_enabled", True) else 10000, self.update_home_stats)
+        self.after(3500 if getattr(self, "live_stats_enabled", False) else 5000, self.update_home_stats)
 
 
 
