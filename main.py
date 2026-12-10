@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.23"
+APP_VERSION = "0.29.24"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1462,15 +1462,26 @@ def batch_real_delay_test(nodes, xray_path, work_dir, timeout=5.0, log_fn=None):
 
 
 def tcp_ping(host: str, port: int, timeout: float = TEST_TIMEOUT) -> int | None:
-    """TCP 连通性测速。Hy2/TUIC 以 UDP 为主，TCP 超时不代表节点一定不可用。"""
+    """TCP 连通性测速。优先 IPv4。"""
     try:
         host = str(host or "").strip().strip("[]")
         port = int(port)
         if not host or port <= 0:
             return None
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        timeout = float(timeout or TEST_TIMEOUT)
+        if timeout < 0.5:
+            timeout = 0.5
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except Exception:
+            return None
         if not infos:
             return None
+        # IPv4 优先
+        try:
+            infos = sorted(infos, key=lambda x: 0 if x[0] == socket.AF_INET else 1)
+        except Exception:
+            pass
         best = None
         for family, socktype, proto, _, sockaddr in infos[:4]:
             s = None
@@ -1480,15 +1491,16 @@ def tcp_ping(host: str, port: int, timeout: float = TEST_TIMEOUT) -> int | None:
                 t0 = time.perf_counter()
                 s.connect(sockaddr)
                 ms = int((time.perf_counter() - t0) * 1000)
+                if ms < 0:
+                    ms = 0
                 if best is None or ms < best:
                     best = ms
-                if ms <= 30:
-                    break
+                break
             except Exception:
                 continue
             finally:
                 try:
-                    if s:
+                    if s is not None:
                         s.close()
                 except Exception:
                     pass
@@ -1878,9 +1890,9 @@ class App(ctk.CTk):
         super().__init__()
 
         self.title("Mobility")
-        self.geometry("1000x740")
+        self.geometry("900x680")
         self.resizable(True, True)
-        self.minsize(720, 560)
+        self.minsize(780, 580)
 
         self.base_dir = get_base_dir()
         self.core_dir = self.base_dir / "core"
@@ -2217,7 +2229,7 @@ class App(ctk.CTk):
         self._tree_sort_col = "delay"
         self._tree_sort_reverse = False
         heads = [
-            ("type", "类型", 70), ("name", "别名", 170), ("address", "地址", 120),
+            ("type", "类型", 90), ("name", "别名", 170), ("address", "地址", 120),
             ("port", "端口", 56), ("net", "传输", 60), ("group", "分组", 110),
             ("delay", "延迟", 60), ("traffic", "流量", 70),
         ]
@@ -8317,13 +8329,9 @@ class App(ctk.CTk):
                 pass
 
 
+
     def _sort_tree_by(self, col: str):
-        """表头排序：仅重排当前表格行，不整表刷新、不自动选节点。
-        类型列：先按协议，再按延迟（同协议内延迟升序）。
-        """
-        tree = getattr(self, "node_tree", None)
-        if not tree:
-            return
+        """表头排序：按真实节点字段重排当前组并刷新（不自动选节点）。"""
         try:
             if getattr(self, "_tree_sort_col", None) == col:
                 self._tree_sort_reverse = not bool(getattr(self, "_tree_sort_reverse", False))
@@ -8331,84 +8339,68 @@ class App(ctk.CTk):
                 self._tree_sort_col = col
                 self._tree_sort_reverse = False
             rev = bool(getattr(self, "_tree_sort_reverse", False))
-            col_index = {
-                "type": 0, "name": 1, "address": 2, "port": 3,
-                "net": 4, "group": 5, "delay": 6, "traffic": 7,
-            }.get(col, 0)
+            sel = getattr(self, "_selected_group_view", None)
 
-            def parse_delay(s):
-                s = str(s or "")
-                if s in ("-", "", "超时", "None"):
-                    return 10 ** 9
+            def lat_of(n):
+                lat = n.get("latency") if isinstance(n, dict) else None
                 try:
-                    return int(str(s).replace("ms", "").strip())
+                    v = int(lat)
                 except Exception:
                     return 10 ** 9
+                if lat is None:
+                    return 10 ** 9
+                if v < 0:
+                    return 10 ** 8
+                return v
 
-            def parse_traffic(s):
-                s = str(s or "-")
-                if s in ("-", ""):
-                    return 0
-                try:
-                    if s.endswith("MB"):
-                        return float(s[:-2]) * 1048576
-                    if s.endswith("KB"):
-                        return float(s[:-2]) * 1024
-                    if s.endswith("B"):
-                        return float(s[:-1])
-                except Exception:
-                    return 0
-                return 0
-
-            rows = []
-            for iid in tree.get_children(""):
-                vals = tree.item(iid, "values") or ()
-                rows.append((iid, vals))
-
-            def key_fn(item):
-                iid, vals = item
-                v = vals[col_index] if col_index < len(vals) else ""
+            def key_fn(n):
+                if not isinstance(n, dict):
+                    return (1, 0, "")
+                proto = str(n.get("protocol") or "").lower()
+                name = str(n.get("name") or "").lower()
                 if col == "type":
-                    # 协议优先，同协议按延迟
-                    d = parse_delay(vals[6] if len(vals) > 6 else "")
-                    return (str(v).upper(), d)
+                    return (proto, lat_of(n), name)
                 if col == "delay":
-                    return (parse_delay(v),)
+                    return (lat_of(n), proto, name)
                 if col == "port":
                     try:
-                        return (int(v),)
+                        return (int(n.get("port") or 0), name)
                     except Exception:
-                        return (0,)
+                        return (0, name)
                 if col == "traffic":
-                    return (parse_traffic(v),)
-                return (str(v).lower(),)
+                    try:
+                        return (int(n.get("traffic") or n.get("total_bytes") or 0), name)
+                    except Exception:
+                        return (0, name)
+                if col == "name":
+                    return (name,)
+                if col == "address":
+                    return (str(n.get("address") or "").lower(),)
+                if col == "net":
+                    return (str(n.get("network") or n.get("type") or "").lower(), lat_of(n))
+                if col == "group":
+                    return (str(n.get("_group") or n.get("group") or "").lower(), lat_of(n))
+                return (str(n.get(col) or "").lower(),)
 
-            rows.sort(key=key_fn, reverse=rev)
-            for idx, (iid, _) in enumerate(rows):
-                tree.move(iid, "", idx)
-
-            # 同步 self.nodes 当前组顺序（不触发 refresh）
-            try:
-                meta = getattr(self, "_tree_iid_node", {}) or {}
-                ordered = [meta[i] for i, _ in rows if i in meta and isinstance(meta.get(i), dict)]
-                sel = getattr(self, "_selected_group_view", None)
-                if sel and ordered:
-                    new_list, placed = [], False
-                    for n in list(getattr(self, "nodes", []) or []):
-                        if not isinstance(n, dict):
-                            continue
-                        g = (n.get("_group") or n.get("group") or "").strip()
-                        if g == sel:
-                            if not placed:
-                                new_list.extend(ordered)
-                                placed = True
-                            continue
-                        new_list.append(n)
-                    if not placed:
-                        new_list.extend(ordered)
-                    self.nodes = new_list
-            except Exception:
-                pass
+            nodes = [n for n in (getattr(self, "nodes", None) or []) if isinstance(n, dict)]
+            if sel:
+                cur, head, tail = [], [], []
+                seen = False
+                for n in nodes:
+                    g = (n.get("_group") or n.get("group") or "").strip()
+                    if g == sel:
+                        cur.append(n)
+                        seen = True
+                    elif not seen:
+                        head.append(n)
+                    else:
+                        tail.append(n)
+                cur.sort(key=key_fn, reverse=rev)
+                self.nodes = head + cur + tail
+            else:
+                self.nodes = sorted(nodes, key=key_fn, reverse=rev)
+            self._allow_auto_pick = False
+            self.refresh_node_list(keep_selection=True, resort=False)
         except Exception as e:
             try:
                 self.log("排序失败：%s" % e)
@@ -9230,12 +9222,17 @@ class App(ctk.CTk):
             i, node = pair
             ms = None
             try:
-                port = int(node.get("port") or 0) or 443
+                if not isinstance(node, dict):
+                    return i, None
+                port = int(node.get("port") or 0)
+                if port <= 0:
+                    port = 443
                 hosts = []
-                for k in ("address", "ip", "server", "ipv6"):
+                for k in ("address", "ip", "server"):
                     v = str(node.get(k) or "").strip().strip("[]")
                     if v and v not in hosts:
                         hosts.append(v)
+                # 名称中的 IPv4（MASQUE 本地列表）
                 try:
                     import re as _re
                     nm = str(node.get("name") or "")
@@ -9244,27 +9241,24 @@ class App(ctk.CTk):
                             hosts.append(m.group(1))
                 except Exception:
                     pass
+                # IPv6 字段
+                v6 = str(node.get("ipv6") or "").strip().strip("[]")
+                if v6 and v6 not in hosts:
+                    hosts.append(v6)
                 if not hosts:
-                    hosts = [str(node.get("address") or "")]
+                    return i, None
+                # 每主机最多试 1 次主端口，避免全失败时耗时翻倍
+                to = min(float(timeout), 4.0)
                 for h in hosts:
-                    if not h:
-                        continue
                     try:
-                        ms = tcp_ping(h, port, timeout=timeout)
+                        ms = tcp_ping(h, port, timeout=to)
                     except Exception:
                         ms = None
                     if ms is not None:
-                        break
-                    if port != 443:
-                        try:
-                            ms = tcp_ping(h, 443, timeout=min(timeout, 3.0))
-                        except Exception:
-                            ms = None
-                        if ms is not None:
-                            break
+                        return i, ms
+                return i, None
             except Exception:
-                ms = None
-            return i, ms
+                return i, None
 
         try:
             with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -9287,6 +9281,8 @@ class App(ctk.CTk):
 
         elapsed = time.perf_counter() - t_start
         self.log(f"测速完成：成功 {ok}/{total}，耗时 {elapsed:.1f}s")
+        if ok == 0 and total > 0:
+            self.log("提示：全部超时可能是本机网络无法直连这些地址（需代理环境）或节点已失效")
         # 测速后按延迟排序（拖拽后的顺序仅在未重新测速时保留）
         if ok < total:
             pass
