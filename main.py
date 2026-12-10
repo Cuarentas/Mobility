@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.30"
+APP_VERSION = "0.29.31"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -5851,7 +5851,14 @@ class App(ctk.CTk):
             n = getattr(self, "current_node", None) or getattr(self, "selected_node", None)
             if isinstance(n, dict):
                 nm = self._node_alias_only(n)
-                self.status_node_label.configure(text="节点: %s" % nm)
+                ip = str(n.get("address") or n.get("ip") or "").strip().strip("[]")
+                if ip and ip not in nm:
+                    show = "%s %s" % (nm, ip)
+                else:
+                    show = nm
+                if len(show) > 40:
+                    show = show[:39] + "…"
+                self.status_node_label.configure(text="节点: %s" % show)
             else:
                 self.status_node_label.configure(text="节点: 无")
         except Exception:
@@ -8301,7 +8308,7 @@ class App(ctk.CTk):
             def _delay_text(n):
                 lat = n.get("latency")
                 if isinstance(lat, int) and lat >= 0:
-                    return "%sms" % lat
+                    return "%d ms" % lat
                 if lat == -1:
                     return "超时"
                 return "-"
@@ -8447,11 +8454,14 @@ class App(ctk.CTk):
                         b = 0
                     if b <= 0:
                         return "-"
-                    if b < 1024:
-                        return "%dB" % b
-                    if b < 1048576:
-                        return "%.1fKB" % (b / 1024.0)
-                    return "%.2fMB" % (b / 1048576.0)
+                    # 统一带单位；≥10KB 起用 MB 显示更直观
+                    if b >= 1024 * 1024:
+                        return "%.2f MB" % (b / 1048576.0)
+                    if b >= 10 * 1024:
+                        return "%.2f MB" % (b / 1048576.0)
+                    if b >= 1024:
+                        return "%.1f KB" % (b / 1024.0)
+                    return "%d B" % b
                 vals = (proto, str(n.get("name") or lb), addr, port_s, net, grp, _delay_text(n), _traf(n))
                 try:
                     tree.insert("", "end", iid=iid, values=vals)
@@ -10761,15 +10771,28 @@ class App(ctk.CTk):
             if tr:
                 up, down = tr
                 last_ts = getattr(self, "_last_stat_ts", 0) or 0
+                prev_up = getattr(self, "_last_up", 0) or 0
+                prev_down = getattr(self, "_last_down", 0) or 0
+                delta = 0
                 if last_ts:
                     dt = max(0.001, now - last_ts)
-                    speed_up = max(0.0, (up - getattr(self, "_last_up", 0)) / dt)
-                    speed_down = max(0.0, (down - getattr(self, "_last_down", 0)) / dt)
+                    speed_up = max(0.0, (up - prev_up) / dt)
+                    speed_down = max(0.0, (down - prev_down) / dt)
+                    # 累计到当前节点（仅正向增量）
+                    delta = max(0, int(up - prev_up) + int(down - prev_down))
                 self._last_up, self._last_down = up, down
                 self._last_stat_ts = now
                 self._bytes_up, self._bytes_down = up, down
                 self._speed_up, self._speed_down = speed_up, speed_down
                 total = up + down
+                if delta > 0:
+                    try:
+                        cn = getattr(self, "current_node", None)
+                        if isinstance(cn, dict):
+                            cn["traffic"] = int(cn.get("traffic") or 0) + delta
+                            cn["total_bytes"] = int(cn.get("total_bytes") or 0) + delta
+                    except Exception:
+                        pass
             mem = "--"
             # 内存最多 15 秒刷新一次
             if not hasattr(self, "_last_mem_ts"):
@@ -10793,6 +10816,34 @@ class App(ctk.CTk):
                             text=f"↓ {self._fmt_bytes(speed_down)}/s ({down_mbps:.2f} Mbps)"
                         )
                         self.stat_total_label.configure(text=f"流量 {self._fmt_bytes(total)}")
+                        # 刷新当前节点流量列
+                        try:
+                            cn = getattr(self, "current_node", None)
+                            tree = getattr(self, "node_tree", None)
+                            if isinstance(cn, dict) and tree is not None:
+                                iid = None
+                                try:
+                                    iid = (getattr(self, "_node_tree_iids", {}) or {}).get(node_key(cn))
+                                except Exception:
+                                    iid = None
+                                if iid and tree.exists(iid):
+                                    vals = list(tree.item(iid, "values") or [])
+                                    if len(vals) >= 8:
+                                        b = int(cn.get("traffic") or cn.get("total_bytes") or 0)
+                                        if b >= 1024 * 1024:
+                                            traf_s = "%.2f MB" % (b / 1048576.0)
+                                        elif b >= 10 * 1024:
+                                            traf_s = "%.2f MB" % (b / 1048576.0)
+                                        elif b >= 1024:
+                                            traf_s = "%.1f KB" % (b / 1024.0)
+                                        elif b > 0:
+                                            traf_s = "%d B" % b
+                                        else:
+                                            traf_s = "-"
+                                        vals[7] = traf_s
+                                        tree.item(iid, values=vals)
+                        except Exception:
+                            pass
                         try:
                             self._update_tray_speed_title(
                                 f"{self._fmt_bytes(speed_up)}/s",
@@ -10870,12 +10921,13 @@ class App(ctk.CTk):
                     self.stat_time_label.configure(
                         text=f"时长 {self._fmt_duration(time.time() - self._run_started_at)}"
                     )
-                if getattr(self, "live_stats_enabled", False):
+                # 代理运行中始终采样流量（写入当前节点）；实时统计开关只影响顶部网速刷新频率
+                if getattr(self, "is_running", False):
                     if not getattr(self, "_stats_busy", False):
                         self._stats_busy = True
                         Thread(target=self._sample_stats_worker, daemon=True).start()
-                else:
-                    # 未开启实时统计时只更新时长
+                if not getattr(self, "live_stats_enabled", False):
+                    # 未开启实时统计时网速显示为 --
                     try:
                         if hasattr(self, "stat_up_label"):
                             self.stat_up_label.configure(text="↑ --")
