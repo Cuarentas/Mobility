@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.48"
+APP_VERSION = "0.29.49"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1978,9 +1978,17 @@ class App(ctk.CTk):
         super().__init__()
 
         self.title("Mobility")
-        self.geometry("900x755")
+        try:
+            sw = int(self.winfo_screenwidth() or 1366)
+            sh = int(self.winfo_screenheight() or 768)
+        except Exception:
+            sw, sh = 1366, 768
+        win_w = max(820, min(1100, int(sw * 0.72)))
+        win_h = max(620, min(820, int(sh * 0.82)))
+        self.geometry("%dx%d" % (win_w, win_h))
         self.resizable(True, True)
-        self.minsize(780, 580)
+        self.minsize(min(780, win_w), min(580, win_h))
+        self._ui_screen = (sw, sh)
 
         self.base_dir = get_base_dir()
         self.core_dir = self.base_dir / "core"
@@ -2355,10 +2363,14 @@ class App(ctk.CTk):
         # 兼容旧代码：隐藏 combo
         self.node_combo = None
 
-        right_wrap = ctk.CTkFrame(mid, width=300)
+        try:
+            rw = max(280, min(340, int((getattr(self, "_ui_screen", (1200, 800))[0]) * 0.16)))
+        except Exception:
+            rw = 300
+        right_wrap = ctk.CTkFrame(mid, width=rw)
         right_wrap.pack(side="right", fill="y")
         right_wrap.pack_propagate(False)
-        right = ctk.CTkScrollableFrame(right_wrap, width=280)
+        right = ctk.CTkScrollableFrame(right_wrap, width=max(260, rw - 16))
         right.pack(fill="both", expand=True)
         ctk.CTkLabel(right, text="⚙ 设置", font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w", padx=8, pady=(6, 6))
 
@@ -3205,7 +3217,7 @@ class App(ctk.CTk):
     def on_tun_toggle(self):
         enabled = bool(self.tun_check.get()) if hasattr(self, "tun_check") else False
         if enabled and not self.is_admin():
-            self.log("启用 TUN 需要管理员权限，请点击「管理员运行」后重试")
+            self.log("启用 TUN 失败：请右键本软件 →「以管理员身份运行」后再打开 TUN")
             try:
                 self.tun_check.deselect()
             except Exception:
@@ -7357,8 +7369,9 @@ class App(ctk.CTk):
                 raise ValueError("SOCKS 与 HTTP 端口不能相同")
             self.socks_port = sp
             self.http_port = hp
+            self._user_ports_locked = True
             self.save_settings()
-            self.log(f"端口已应用：SOCKS={sp}  HTTP={hp}")
+            self.log(f"端口已应用：SOCKS={sp}  HTTP={hp}（已记住）")
             if self.is_running:
                 self.log("端口已更改，请停止后重新启动代理以生效")
         except Exception as e:
@@ -7815,8 +7828,11 @@ class App(ctk.CTk):
                 "close_to_tray": read_bool("tray_check", "close_to_tray", True),
                 "auto_start": read_bool("autostart_check", "auto_start", False),
                 "auto_connect": read_bool("autoconnect_check", "auto_connect", False),
-                "socks_port": self.get_ports()[0],
-                "http_port": self.get_ports()[1],
+                "socks_port": (int(getattr(self, "socks_port", 10808) or 10808)
+                               if getattr(self, "_user_ports_locked", False) else 10808),
+                "http_port": (int(getattr(self, "http_port", 10809) or 10809)
+                              if getattr(self, "_user_ports_locked", False) else 10809),
+                "user_ports_locked": bool(getattr(self, "_user_ports_locked", False)),
                 "refresh_label": read_str("refresh_interval_combo", "refresh_label", "不自动更新"),
                 "start_minimized": read_bool("minimized_check", "start_minimized", False),
                 "theme_label": read_str("theme_combo", "theme_label", "跟随系统"),
@@ -7999,10 +8015,16 @@ class App(ctk.CTk):
                 else:
                     self.autoconnect_check.deselect()
             try:
-                self.socks_port = int(data.get("socks_port", 10808))
-                self.http_port = int(data.get("http_port", 10809))
+                self._user_ports_locked = bool(data.get("user_ports_locked", False))
+                sp = int(data.get("socks_port", 10808))
+                hp = int(data.get("http_port", 10809))
+                if (not self._user_ports_locked) or sp in (20808, 30808, 40808) or hp in (20809, 30809, 40809):
+                    sp, hp = 10808, 10809
+                    self._user_ports_locked = False
+                self.socks_port, self.http_port = sp, hp
             except Exception:
                 self.socks_port, self.http_port = 10808, 10809
+                self._user_ports_locked = False
             if getattr(self, "socks_entry", None) is not None:
                 self.socks_entry.delete(0, "end")
                 self.socks_entry.insert(0, str(self.socks_port))
@@ -13569,12 +13591,27 @@ class App(ctk.CTk):
                 pass
             try:
                 import time as _t
-                _t.sleep(0.25)
+                _t.sleep(0.35)
             except Exception:
                 pass
             try:
-                if (not self._port_is_busy(10808)) and (not self._port_is_busy(10809)):
+                if not getattr(self, "_user_ports_locked", False):
+                    flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+                    for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
+                        try:
+                            subprocess.run(
+                                ["taskkill", "/F", "/IM", im, "/T"],
+                                capture_output=True, creationflags=flags, timeout=5,
+                            )
+                        except Exception:
+                            pass
+                    import time as _t2
+                    _t2.sleep(0.3)
                     self._restore_default_ports()
+                    try:
+                        self.save_settings()
+                    except Exception:
+                        pass
             except Exception:
                 pass
         self.log("代理已停止，系统代理已还原" if restore_sysproxy else "代理核心已停止（保持系统代理，热切换中）")
