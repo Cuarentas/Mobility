@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.45"
+APP_VERSION = "0.29.46"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -12808,18 +12808,43 @@ class App(ctk.CTk):
         except Exception:
             pass
         try:
-            # 启动前若 SOCKS 仍被占用，强制结束残留核心
+            # 启动前强制清理可能挂起的核心
+            flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+            for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
+                try:
+                    subprocess.run(
+                        ["taskkill", "/F", "/IM", im, "/T"],
+                        capture_output=True, creationflags=flags, timeout=8,
+                    )
+                except Exception:
+                    pass
+            import time as _t
+            _t.sleep(0.5)
+            try:
+                self._free_core_ports()
+            except Exception:
+                pass
+            _t.sleep(0.3)
             sp, hp = self.get_ports()
-            if self._port_is_busy(int(sp)) or self._port_is_busy(int(hp)):
-                self.log("检测到本地端口仍被占用，正在强制清理核心进程…")
-                flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-                for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
-                    try:
-                        subprocess.run(["taskkill", "/F", "/IM", im], capture_output=True, creationflags=flags)
-                    except Exception:
-                        pass
-                import time as _t
-                _t.sleep(0.6)
+            sp, hp = int(sp), int(hp)
+            if self._port_is_busy(sp) or self._port_is_busy(hp):
+                alt_sp, alt_hp = 20808, 20809
+                for a, b in ((20808, 20809), (30808, 30809), (40808, 40809)):
+                    if (not self._port_is_busy(a)) and (not self._port_is_busy(b)):
+                        alt_sp, alt_hp = a, b
+                        break
+                self.socks_port = alt_sp
+                self.http_port = alt_hp
+                try:
+                    if hasattr(self, "socks_entry") and self.socks_entry:
+                        self.socks_entry.delete(0, "end")
+                        self.socks_entry.insert(0, str(alt_sp))
+                    if hasattr(self, "http_entry") and self.http_entry:
+                        self.http_entry.delete(0, "end")
+                        self.http_entry.insert(0, str(alt_hp))
+                except Exception:
+                    pass
+                self.log("默认端口仍被占用，已自动切换到 socks:%s http:%s" % (alt_sp, alt_hp))
         except Exception:
             pass
         try:
