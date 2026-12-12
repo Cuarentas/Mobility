@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.54"
+APP_VERSION = "0.29.55"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -6123,7 +6123,8 @@ class App(ctk.CTk):
                 is_adm = bool(self.is_admin())
             except Exception:
                 is_adm = False
-            parts = ["系统代理: 已设置" if en else "系统代理: 未设置"]
+            owned = bool(getattr(self, "_proxy_owned", False))
+            parts = ["系统代理: 已设置" if (en and owned) else "系统代理: 未设置"]
             if tun_on:
                 parts.append("TUN已开")
             parts.append("管理员" if is_adm else "普通用户")
@@ -10916,6 +10917,24 @@ class App(ctk.CTk):
         except Exception:
             return False
 
+
+    def _apply_sysproxy_after_start(self, http_port: int):
+        """TUN 模式不写系统代理；仅系统代理模式才接管 IE/WinINET 代理。"""
+        try:
+            if getattr(self, "tun_enabled", False):
+                try:
+                    self.log("TUN 模式：不设置系统代理，避免退出后影响其它代理软件")
+                except Exception:
+                    pass
+                return False
+            return bool(self.set_system_proxy(True, port=int(http_port)))
+        except Exception as e:
+            try:
+                self.log("设置系统代理失败：%s" % e)
+            except Exception:
+                pass
+            return False
+
     def set_system_proxy(self, enable: bool, port: int = 10809, pac: bool = False):
         try:
             # 关闭：只还原备份，绝不先清空（否则会把 v2rayN 的系统代理弄丢）
@@ -12718,8 +12737,8 @@ class App(ctk.CTk):
                     try:
                         with opener.open(u, timeout=10) as resp:
                             code = getattr(resp, "status", None) or resp.getcode()
-                        # 204/200/301/302 均视为代理可用
-                        if code is None or int(code) in (200, 204, 301, 302, 404) or int(code) < 500:
+                        # 2xx/3xx/404 可用；502/503 在部分节点/CDN 上仍可能上网，作软成功
+                        if code is None or int(code) in (200, 204, 301, 302, 404, 502, 503) or int(code) < 500:
                             ok = True
                             break
                         last_err = RuntimeError("HTTP %s" % code)
@@ -12735,9 +12754,14 @@ class App(ctk.CTk):
                     self.after(0, lambda c=code: self.log("代理连通探测：OK (%s)" % c))
                 else:
                     err = str(last_err)[:140] if last_err else "unknown"
-                    if getattr(self, "_manual_node_lock", False) or getattr(self, "tun_enabled", False):
+                    if getattr(self, "tun_enabled", False):
+                        # TUN 下 HTTP 探测易误报（实际浏览器可能已通），仅调试级提示
                         self.after(0, lambda e=err: self.log(
-                            "警告：连通探测未通过：%s（TUN/手动选节点，不自动切换）" % e
+                            "提示：连通探测 %s（TUN 下仅供参考，以实际网页为准）" % e
+                        ))
+                    elif getattr(self, "_manual_node_lock", False):
+                        self.after(0, lambda e=err: self.log(
+                            "警告：连通探测未通过：%s（已手动选节点，不自动切换）" % e
                         ))
                     else:
                         self.after(0, lambda e=err: self.log(
@@ -13189,7 +13213,7 @@ class App(ctk.CTk):
                         pass
                     self._run_started_at = time.time()
                     try:
-                        self.set_system_proxy(socks_port, http_port)
+                        self._apply_sysproxy_after_start(http_port)
                     except Exception as e:
                         self.log("设置系统代理失败：%s" % e)
                     self.log("代理已启动（Hysteria）")
@@ -13698,9 +13722,15 @@ class App(ctk.CTk):
                         except Exception:
                             pass
         except Exception:
-            if restore_sysproxy:
+            if restore_sysproxy and getattr(self, "_proxy_owned", False):
                 try:
                     self.set_system_proxy(False)
+                except Exception:
+                    pass
+            elif restore_sysproxy:
+                # 未接管系统代理（例如纯 TUN）时不改注册表
+                try:
+                    self._proxy_owned = False
                 except Exception:
                     pass
         self.is_running = False
