@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.40"
+APP_VERSION = "0.29.41"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -464,7 +464,7 @@ def get_xray_version(xray_path) -> str:
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         r = subprocess.run(
             [str(xray_path), "version"],
-            capture_output=True, text=True, timeout=8,
+            capture_output=True, text=True, timeout=2,
             creationflags=flags,
             cwd=str(Path(xray_path).parent),
         )
@@ -6150,43 +6150,62 @@ class App(ctk.CTk):
                 self.app_ver_label.configure(text="v%s" % APP_VERSION)
         except Exception:
             pass
-        self.after(80, self._startup_core)
-        self.after(350, self._startup_tray_hotkeys)
-        self.after(1500, self.update_home_stats)
+        self.after(120, self._startup_refresh_list)
+        self.after(200, self._startup_core)
+        self.after(600, self._startup_tray_hotkeys)
+        self.after(2000, self.update_home_stats)
         try:
-            self.after(800, self.schedule_subscription_refresh)
+            self.after(1500, self.schedule_subscription_refresh)
         except Exception:
-            try:
-                self.schedule_subscription_refresh()
-            except Exception:
-                pass
+            pass
         try:
-            self.after(1200, self.schedule_health_check)
+            self.after(2500, self.schedule_health_check)
         except Exception:
             pass
         if getattr(self, "start_minimized", False) and TRAY_AVAILABLE:
-            self.after(500, self.withdraw)
+            self.after(800, self.withdraw)
             self.log("已按设置启动后最小化到托盘")
         if getattr(self, "auto_connect", False) and self.nodes:
             self.log("已开启启动自动连接，正在启动代理...")
-            self.after(1200, self.start_proxy_thread)
+            self.after(1800, self.start_proxy_thread)
+
+    def _startup_refresh_list(self):
+        if not getattr(self, "_need_list_refresh", False) and not (getattr(self, "nodes", None) or []):
+            return
+        try:
+            self._need_list_refresh = False
+        except Exception:
+            pass
+        try:
+            self.refresh_node_list(keep_selection=True)
+        except Exception:
+            pass
 
     def _startup_core(self):
         try:
             self.prepare_core()
         except Exception:
             pass
-        try:
-            self._xray_ver = get_xray_version(getattr(self, "xray_path", None) or find_xray())
-        except Exception:
-            self._xray_ver = "未知"
-        try:
-            self.refresh_version_label()
-        except Exception:
+        # 版本探测放到后台，避免卡住首屏
+        def _probe():
+            ver = "未知"
             try:
-                self.version_label.configure(text="Xray %s" % self._xray_ver)
+                ver = get_xray_version(getattr(self, "xray_path", None) or find_xray())
+            except Exception:
+                ver = "未知"
+            self._xray_ver = ver
+            try:
+                self.after(0, self.refresh_version_label)
             except Exception:
                 pass
+        try:
+            Thread(target=_probe, daemon=True).start()
+        except Exception:
+            try:
+                self._xray_ver = get_xray_version(getattr(self, "xray_path", None) or find_xray())
+                self.refresh_version_label()
+            except Exception:
+                self._xray_ver = "未知"
 
     def _startup_tray_hotkeys(self):
         try:
@@ -6206,9 +6225,10 @@ class App(ctk.CTk):
         if xray_exe.exists():
             self.xray_path = xray_exe
             self.log("已检测到核心文件")
-            # 确保 wintun 与 xray 同目录
+            # wintun 仅在缺失时补齐，避免每次启动做磁盘扫描
             try:
-                ensure_wintun(self.core_dir, log_fn=None)
+                if not (self.core_dir / "wintun.dll").exists():
+                    ensure_wintun(self.core_dir, log_fn=None)
             except Exception:
                 pass
             return
@@ -7978,7 +7998,8 @@ class App(ctk.CTk):
                                 self._collapsed_groups.add(gg)
                 except Exception:
                     self._collapsed_groups = set()
-                self.refresh_node_list(keep_selection=True)
+                # 启动时延后刷新列表，避免首屏卡顿
+                self._need_list_refresh = True
                 self.log(f"已恢复上次数据：{len(self.nodes)} 个节点（分组已折叠）")
             elif url:
                 self.log("已恢复订阅地址，请点击「加载订阅」")
