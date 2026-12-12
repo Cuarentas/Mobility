@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.41"
+APP_VERSION = "0.29.42"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -8544,10 +8544,16 @@ class App(ctk.CTk):
                             fg_color=("#F59E0B", "#D97706") if active else ("gray75", "gray30"),
                             text_color=("white", "white") if active else ("gray10", "gray90"),
                             font=("Microsoft YaHei UI", 11),
-                            command=lambda name=g: self._select_group_view(name),
+                            command=lambda: None,
                         )
                         try:
-                            b.bind("<Button-3>", lambda e, name=g, btn=b: self.open_group_context_menu(name, anchor_widget=btn))
+                            def _on_right(e, name=g, btn=b):
+                                try:
+                                    self.open_group_context_menu(name, anchor_widget=btn)
+                                except Exception:
+                                    pass
+                                return "break"
+                            b.bind("<Button-3>", _on_right)
                         except Exception:
                             pass
                         try:
@@ -10581,25 +10587,63 @@ class App(ctk.CTk):
             pass
 
     def _free_core_ports(self):
-        """释放被 mihomo/xray/sing-box 占用的 SOCKS/HTTP 端口（按 PID，避免误杀 v2rayN 若端口不同）。"""
+        """释放本软件 core 目录下核心进程，并清理占用本地端口的残留核心。"""
         if sys.platform != "win32":
             return
+        flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+        core_dir = ""
+        try:
+            core_dir = str(Path(self.core_dir).resolve()).lower()
+        except Exception:
+            try:
+                core_dir = str(self.core_dir).lower()
+            except Exception:
+                core_dir = ""
+        allow_names = {
+            "mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe",
+            "hysteria.exe", "hysteria2.exe",
+        }
+        # 1) 按可执行路径：只杀位于本软件 core 目录的核心
+        try:
+            out = subprocess.check_output(
+                ["wmic", "process", "get", "ProcessId,ExecutablePath", "/FORMAT:CSV"],
+                creationflags=flags, text=True, errors="ignore",
+            )
+            for line in (out or "").splitlines():
+                line = line.strip()
+                if not line or line.lower().startswith("node,"):
+                    continue
+                parts = [p.strip().strip('"') for p in line.split(",")]
+                if len(parts) < 3:
+                    continue
+                path = parts[-2] if len(parts) >= 3 else ""
+                pid = parts[-1]
+                if not pid.isdigit():
+                    continue
+                pl = (path or "").lower().replace("/", "\\")
+                cd = core_dir.replace("/", "\\")
+                if cd and cd in pl:
+                    try:
+                        subprocess.run(
+                            ["taskkill", "/F", "/PID", pid],
+                            capture_output=True, creationflags=flags,
+                        )
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        # 2) 再按端口占用兜底（仅核心进程名）
         try:
             ports = [int(self.get_ports()[0]), int(self.get_ports()[1])]
         except Exception:
             ports = [10808, 10809]
-        allow = {
-            "mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe",
-            "hysteria.exe", "hysteria2.exe",
-        }
-        flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
         try:
             out = subprocess.check_output(
                 ["netstat", "-ano", "-p", "tcp"],
                 creationflags=flags, text=True, errors="ignore",
             )
         except Exception:
-            return
+            out = ""
         pids = set()
         for line in (out or "").splitlines():
             ls = line.strip()
@@ -10607,11 +10651,7 @@ class App(ctk.CTk):
             if "LISTENING" not in up and "侦听" not in ls:
                 continue
             for port in ports:
-                if (":%s " % port) in ls or ls.endswith(":%s" % port) or (":%s\t" % port) in ls:
-                    parts = ls.split()
-                    if parts and parts[-1].isdigit() and int(parts[-1]) > 0:
-                        pids.add(parts[-1])
-                elif (":%s" % port) in ls:
+                if (":%s" % port) in ls:
                     parts = ls.split()
                     if parts and parts[-1].isdigit() and int(parts[-1]) > 0:
                         pids.add(parts[-1])
@@ -10625,7 +10665,7 @@ class App(ctk.CTk):
                 name = (po or "").strip().strip('"').split('","')[0].strip('"').lower()
             except Exception:
                 name = ""
-            if name not in allow:
+            if name not in allow_names:
                 continue
             try:
                 subprocess.run(
@@ -10634,6 +10674,7 @@ class App(ctk.CTk):
                 )
             except Exception:
                 pass
+
 
     def restore_network_environment(self, kill_cores: bool = True):
         """停止核心并还原系统代理（优先还原进入前的设置，兼容 v2rayN）。"""
@@ -11727,12 +11768,11 @@ class App(ctk.CTk):
             "sniffer": {
                 "enable": True,
                 "force-dns-mapping": True,
-                "parse-pure-ip": True,
+                "parse-pure-ip": False,
                 "override-destination": False,
                 "sniff": {
-                    "HTTP": {"ports": [80, 443]},
                     "TLS": {"ports": [443, 8443]},
-                    "QUIC": {"ports": [443, 8443]},
+                    "HTTP": {"ports": [80]},
                 },
             },
             "dns": {
