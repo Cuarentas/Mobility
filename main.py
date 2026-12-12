@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.63"
+APP_VERSION = "0.29.64"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -10932,6 +10932,28 @@ class App(ctk.CTk):
         except Exception:
             return False
 
+    def _restore_default_ports_if_temp(self):
+        """临时端口用完后回到默认 10808/10809。"""
+        try:
+            if not getattr(self, "_ports_temporarily_switched", False):
+                return
+            self.socks_port = 10808
+            self.http_port = 10809
+            self._ports_temporarily_switched = False
+            try:
+                if getattr(self, "socks_entry", None) is not None:
+                    self.socks_entry.delete(0, "end")
+                if getattr(self, "http_entry", None) is not None:
+                    self.http_entry.delete(0, "end")
+            except Exception:
+                pass
+            try:
+                self.refresh_status_bar()
+            except Exception:
+                pass
+        except Exception:
+            pass
+
     def _free_core_ports(self):
         """释放被残留核心占用的本地端口；挂起进程用 taskkill /IM 兜底。"""
         if sys.platform != "win32":
@@ -10967,6 +10989,11 @@ class App(ctk.CTk):
         except Exception:
             pass
         # 结束占用目标端口的进程（跳过 System/空闲 PID）
+        # 只结束本软件核心占用，不碰 v2rayN 等其它代理
+        our_names = {
+            "mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe",
+            "hysteria.exe", "hysteria2.exe",
+        }
         for pid in pids:
             try:
                 ipid = int(pid)
@@ -10983,8 +11010,7 @@ class App(ctk.CTk):
                 name = (po or "").strip().strip('"').split('","')[0].strip('"').lower()
             except Exception:
                 name = ""
-            # 不杀系统关键进程
-            if name in ("system", "svchost.exe", "lsass.exe", "services.exe", "csrss.exe"):
+            if name not in our_names:
                 continue
             try:
                 subprocess.run(
@@ -10993,7 +11019,6 @@ class App(ctk.CTk):
                 )
             except Exception:
                 pass
-        # 再按映像名清一遍残留核心
         for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe", "hysteria.exe"):
             try:
                 subprocess.run(
@@ -11004,7 +11029,7 @@ class App(ctk.CTk):
                 pass
         try:
             import time as _t
-            _t.sleep(0.35)
+            _t.sleep(0.15)
         except Exception:
             pass
         if any(self._port_is_busy(p) for p in ports):
@@ -14058,6 +14083,7 @@ class App(ctk.CTk):
                     self._proxy_owned = False
                 except Exception:
                     pass
+        self._restore_default_ports_if_temp()
         self.is_running = False
         try:
             self.after(0, self._update_run_button_visual)
@@ -14196,7 +14222,11 @@ class App(ctk.CTk):
                 continue
 
     def on_closing(self):
-        # 退出：停止核心并尽量还原进入前的系统代理（兼容 v2rayN）
+        # 快速退出：停核心 + 还原系统代理，避免长时间未响应
+        try:
+            self._halt_actions = True
+        except Exception:
+            pass
         try:
             if getattr(self, "is_running", False):
                 self.stop_proxy(restore_sysproxy=True)
@@ -14205,12 +14235,10 @@ class App(ctk.CTk):
                     self.set_system_proxy(False)
                 except Exception:
                     pass
-        except Exception:
-            pass
-        # 退出后再等核心拆路由，并强制清理残留系统代理
-        try:
-            import time as _t
-            _t.sleep(0.6)
+                try:
+                    self.restore_proxy_backup()
+                except Exception:
+                    pass
         except Exception:
             pass
         try:
@@ -14218,11 +14246,6 @@ class App(ctk.CTk):
         except Exception:
             pass
         try:
-            self.restore_proxy_backup()
-        except Exception:
-            pass
-        try:
-            self._notify_proxy_change()
             self._notify_proxy_change()
         except Exception:
             pass
