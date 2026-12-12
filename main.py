@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.44"
+APP_VERSION = "0.29.45"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -10835,7 +10835,7 @@ class App(ctk.CTk):
                     except Exception:
                         pass
                 winreg.SetValueEx(internet_settings, "ProxyEnable", 0, winreg.REG_DWORD, 1)
-                ps = "http=127.0.0.1:%(p)s;https=127.0.0.1:%(p)s" % {"p": int(port)}
+                ps = "socks=127.0.0.1:%(s)s;http=127.0.0.1:%(p)s;https=127.0.0.1:%(p)s" % {"s": int(getattr(self, "socks_port", 10808) or 10808), "p": int(port)}
                 winreg.SetValueEx(internet_settings, "ProxyServer", 0, winreg.REG_SZ, ps)
                 try:
                     winreg.SetValueEx(
@@ -11630,7 +11630,8 @@ class App(ctk.CTk):
             proxy["sni"] = node.get("sni") or server
             proxy["client-fingerprint"] = node.get("fp") or "chrome"
             proxy["udp"] = True
-            proxy["skip-cert-verify"] = bool(node.get("insecure"))
+            # 与常见 Clash 订阅一致，默认跳过证书校验以降低握手失败重试
+            proxy["skip-cert-verify"] = True if node.get("insecure") is None else bool(node.get("insecure"))
             alpn = node.get("alpn") or ""
             if isinstance(alpn, str) and alpn.strip():
                 proxy["alpn"] = [x.strip() for x in alpn.replace(";", ",").split(",") if x.strip()]
@@ -11762,6 +11763,9 @@ class App(ctk.CTk):
             ])
 
         cfg = {
+            # 分别开启 HTTP / SOCKS，避免只有 mixed 导致 UDP/部分应用走不了 SOCKS
+            "port": int(http_port),
+            "socks-port": int(socks_port),
             "mixed-port": int(http_port),
             "allow-lan": bool(getattr(self, "allow_lan", False)),
             "external-controller": "127.0.0.1:9090",
@@ -11769,11 +11773,12 @@ class App(ctk.CTk):
             "mode": clash_mode,
             "log-level": "warning",
             "ipv6": False,
-            "unified-delay": True,
+            "unified-delay": False,
             "tcp-concurrent": True,
+            "global-client-fingerprint": "chrome",
             "profile": {"store-selected": True, "store-fake-ip": True},
             "find-process-mode": "off",
-            "keep-alive-interval": 30,
+            "keep-alive-interval": 15,
             "geodata-mode": True,
             "geo-auto-update": False,
             "sniffer": {
@@ -11810,9 +11815,11 @@ class App(ctk.CTk):
         if enable_tun:
             cfg["tun"] = {
                 "enable": True,
-                "stack": "mixed",
+                "stack": "system",
                 "auto-route": True,
                 "auto-detect-interface": True,
+                "strict-route": False,
+                "mtu": 9000,
                 "dns-hijack": ["any:53"],
             }
             cfg["dns"]["listen"] = "127.0.0.1:1053"
