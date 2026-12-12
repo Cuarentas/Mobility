@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.64"
+APP_VERSION = "0.29.65"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -603,7 +603,8 @@ def parse_trojan(link: str) -> dict | None:
             "sni": get_param("sni") or get_param("peer") or "",
             "path": get_param("path", ""),
             "host": get_param("host", ""),
-            "fp": get_param("fp", ""),
+            "fp": get_param("fp") or get_param("fingerprint") or "chrome",
+            "alpn": get_param("alpn", ""),
             "raw": link,
             "latency": None,
         }
@@ -10490,13 +10491,13 @@ class App(ctk.CTk):
         # 直连模式时默认出站改为 direct，更干净
         outbounds = [
             outbound,
-            {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "UseIPv4"}},
+            {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "AsIs"}},
             {"tag": "block", "protocol": "blackhole"},
         ]
         if mode == "直连模式":
             # 把 direct 放第一位作为默认
             outbounds = [
-                {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "UseIPv4"}},
+                {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "AsIs"}},
                 outbound,
                 {"tag": "block", "protocol": "blackhole"},
             ]
@@ -10553,7 +10554,7 @@ class App(ctk.CTk):
             ],
             "outbounds": outbounds,
             "routing": {
-                "domainStrategy": "IPIfNonMatch",
+                "domainStrategy": "AsIs",
                 "rules": self.build_routing_rules(),
             },
         }
@@ -14222,33 +14223,59 @@ class App(ctk.CTk):
                 continue
 
     def on_closing(self):
-        # 快速退出：停核心 + 还原系统代理，避免长时间未响应
+        # 先结束界面，后台清理，避免长时间「未响应」
         try:
             self._halt_actions = True
         except Exception:
             pass
         try:
-            if getattr(self, "is_running", False):
-                self.stop_proxy(restore_sysproxy=True)
-            else:
+            self.withdraw()
+        except Exception:
+            pass
+        def _cleanup():
+            try:
+                if getattr(self, "is_running", False):
+                    self.stop_proxy(restore_sysproxy=True)
+                else:
+                    try:
+                        self.set_system_proxy(False)
+                    except Exception:
+                        pass
+                    try:
+                        self.restore_proxy_backup()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            try:
+                self._force_clear_our_proxy_if_stale()
+            except Exception:
+                pass
+            try:
+                flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+                for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
+                    try:
+                        subprocess.run(["taskkill", "/F", "/IM", im, "/T"], capture_output=True, creationflags=flags, timeout=1)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            try:
+                self.after(0, self.destroy)
+            except Exception:
                 try:
-                    self.set_system_proxy(False)
+                    self.destroy()
                 except Exception:
                     pass
-                try:
-                    self.restore_proxy_backup()
-                except Exception:
-                    pass
-        except Exception:
-            pass
         try:
-            self._force_clear_our_proxy_if_stale()
+            Thread(target=_cleanup, daemon=True).start()
+            # 最多再等 1.2s 后强制销毁
+            self.after(1200, lambda: self.destroy())
         except Exception:
-            pass
-        try:
-            self._notify_proxy_change()
-        except Exception:
-            pass
+            try:
+                self.destroy()
+            except Exception:
+                pass
         try:
             flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
             for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
