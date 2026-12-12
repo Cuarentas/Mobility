@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.36"
+APP_VERSION = "0.29.37"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -3495,19 +3495,15 @@ class App(ctk.CTk):
     def open_group_context_menu(self, group_name: str, anchor_widget=None):
         """分组栏右键二级菜单：重命名 + 订阅更新。"""
         gname = (group_name or "").strip()
+        hours = float(getattr(self, "_custom_refresh_hours", 0) or 0)
+        if hours > 0:
+            sub_label = "订阅更新：%g小时（点击修改）" % hours
+        else:
+            sub_label = "订阅更新：小时（点击填写，留空=不更新）"
         actions = [
             ("重命名此分组", lambda n=gname: self.rename_node_group_dialog(preset=n)),
+            (sub_label, self._dialog_custom_refresh_hours),
         ]
-        # 订阅更新选项
-        cur = getattr(self, "refresh_label", None) or "不自动更新"
-        for opt in REFRESH_OPTIONS:
-            if opt == "自定义":
-                continue
-            mark = " ✓" if opt == cur else ""
-            actions.append(
-                ("订阅更新：%s%s" % (opt, mark), lambda v=opt: self.on_refresh_change(v))
-            )
-        actions.append(("订阅更新：自定义小时…", self._dialog_custom_refresh_hours))
         try:
             self._popup_action_menu("分组：%s" % (gname[:20] or "未命名"), actions, anchor_widget)
         except Exception as e:
@@ -3517,34 +3513,51 @@ class App(ctk.CTk):
                 pass
 
     def _dialog_custom_refresh_hours(self):
-        """自定义订阅更新间隔（小时）。"""
+        """订阅更新：用户填写小时数（最多 3 字符），留空=不自动更新。"""
         try:
             import tkinter.simpledialog as simpledialog
             cur = getattr(self, "_custom_refresh_hours", 0) or 0
+            init = ""
+            if cur and float(cur) > 0:
+                # 最多 3 字符展示
+                s = ("%g" % float(cur))[:3]
+                init = s
             raw = simpledialog.askstring(
                 "订阅更新",
-                "请输入自动更新间隔（小时，大于 0）：",
-                initialvalue=str(cur if cur > 0 else 6),
+                "订阅更新：____小时\n（填写数字，最多 3 个字符；留空或不填 = 不自动更新）",
+                initialvalue=init,
                 parent=self,
             )
         except Exception as e:
-            self.log("无法打开自定义间隔对话框：%s" % e)
+            self.log("无法打开订阅更新对话框：%s" % e)
             return
         if raw is None:
+            return  # 用户取消
+        text = str(raw).strip()[:3]
+        if not text:
+            self._custom_refresh_hours = 0
+            self.refresh_label = "不自动更新"
+            self.save_settings()
+            self.schedule_subscription_refresh()
+            self.log("订阅定时更新：已关闭（留空）")
             return
         try:
-            hours = float(str(raw).strip())
+            hours = float(text)
             if hours <= 0:
-                self.log("请输入大于 0 的小时数")
+                self._custom_refresh_hours = 0
+                self.refresh_label = "不自动更新"
+                self.save_settings()
+                self.schedule_subscription_refresh()
+                self.log("订阅定时更新：已关闭")
                 return
         except Exception:
-            self.log("小时数格式无效")
+            self.log("小时数格式无效，请输入数字（最多 3 字符）")
             return
         self._custom_refresh_hours = hours
         self.refresh_label = "自定义"
         self.save_settings()
         self.schedule_subscription_refresh()
-        self.log("订阅定时更新：每 %.1f 小时" % hours)
+        self.log("订阅定时更新：每 %g 小时" % hours)
 
     def rename_node_group_dialog(self, preset=None):
 
@@ -6423,13 +6436,15 @@ class App(ctk.CTk):
                 pass
             self._refresh_job = None
 
-        label = "不自动更新"
+        label = getattr(self, "refresh_label", None) or "不自动更新"
+        hours = 0.0
         try:
-            label = self.refresh_interval_combo.get()
+            if getattr(self, "refresh_interval_combo", None) is not None:
+                label = self.refresh_interval_combo.get() or label
         except Exception:
             pass
-        hours = REFRESH_HOURS.get(label, 0)
-        if label == "自定义" or hours == -1:
+        hours = float(REFRESH_HOURS.get(label, 0) or 0)
+        if label == "自定义" or hours <= 0:
             hours = float(getattr(self, "settings_refresh_hours", 0) or getattr(self, "_custom_refresh_hours", 0) or 0)
         if not hours or hours <= 0:
             return
