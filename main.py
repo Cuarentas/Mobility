@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.46"
+APP_VERSION = "0.29.47"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -7364,6 +7364,36 @@ class App(ctk.CTk):
         except Exception as e:
             self.log(f"端口设置无效：{e}")
 
+
+    def _apply_listen_ports(self, socks_port: int, http_port: int, reason: str = ""):
+        """统一写入本地监听端口（属性 + 输入框）。"""
+        try:
+            self.socks_port = int(socks_port)
+            self.http_port = int(http_port)
+        except Exception:
+            self.socks_port, self.http_port = 10808, 10809
+        for attr, val in (("socks_entry", self.socks_port), ("http_entry", self.http_port)):
+            try:
+                w = getattr(self, attr, None)
+                if w is not None:
+                    w.delete(0, "end")
+                    w.insert(0, str(val))
+            except Exception:
+                pass
+        if reason:
+            try:
+                self.log(reason)
+            except Exception:
+                pass
+
+    def _restore_default_ports(self):
+        """停止后尽量恢复默认 10808/10809。"""
+        try:
+            self._apply_listen_ports(10808, 10809)
+            self._ports_temporarily_switched = False
+        except Exception:
+            pass
+
     def get_ports(self):
         try:
             sp_s = self._safe_widget_get("socks_entry", None)
@@ -12808,7 +12838,7 @@ class App(ctk.CTk):
         except Exception:
             pass
         try:
-            # 启动前强制清理可能挂起的核心
+            # 启动前强制清理；优先使用默认 10808/10809，仅在仍占用时临时换端口
             flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
             for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
                 try:
@@ -12824,27 +12854,40 @@ class App(ctk.CTk):
                 self._free_core_ports()
             except Exception:
                 pass
-            _t.sleep(0.3)
-            sp, hp = self.get_ports()
-            sp, hp = int(sp), int(hp)
-            if self._port_is_busy(sp) or self._port_is_busy(hp):
-                alt_sp, alt_hp = 20808, 20809
-                for a, b in ((20808, 20809), (30808, 30809), (40808, 40809)):
-                    if (not self._port_is_busy(a)) and (not self._port_is_busy(b)):
-                        alt_sp, alt_hp = a, b
-                        break
-                self.socks_port = alt_sp
-                self.http_port = alt_hp
-                try:
-                    if hasattr(self, "socks_entry") and self.socks_entry:
-                        self.socks_entry.delete(0, "end")
-                        self.socks_entry.insert(0, str(alt_sp))
-                    if hasattr(self, "http_entry") and self.http_entry:
-                        self.http_entry.delete(0, "end")
-                        self.http_entry.insert(0, str(alt_hp))
-                except Exception:
-                    pass
-                self.log("默认端口仍被占用，已自动切换到 socks:%s http:%s" % (alt_sp, alt_hp))
+            _t.sleep(0.35)
+            prefer_sp, prefer_hp = 10808, 10809
+            if (not self._port_is_busy(prefer_sp)) and (not self._port_is_busy(prefer_hp)):
+                if getattr(self, "_ports_temporarily_switched", False) or (self.get_ports() != (prefer_sp, prefer_hp)):
+                    self._apply_listen_ports(
+                        prefer_sp, prefer_hp,
+                        reason="已恢复默认端口 socks:%s http:%s" % (prefer_sp, prefer_hp)
+                        if getattr(self, "_ports_temporarily_switched", False) else "",
+                    )
+                self._ports_temporarily_switched = False
+            else:
+                for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
+                    try:
+                        subprocess.run(
+                            ["taskkill", "/F", "/IM", im, "/T"],
+                            capture_output=True, creationflags=flags, timeout=8,
+                        )
+                    except Exception:
+                        pass
+                _t.sleep(0.6)
+                if (not self._port_is_busy(prefer_sp)) and (not self._port_is_busy(prefer_hp)):
+                    self._apply_listen_ports(prefer_sp, prefer_hp)
+                    self._ports_temporarily_switched = False
+                else:
+                    alt_sp, alt_hp = 20808, 20809
+                    for a, b in ((20808, 20809), (30808, 30809), (40808, 40809)):
+                        if (not self._port_is_busy(a)) and (not self._port_is_busy(b)):
+                            alt_sp, alt_hp = a, b
+                            break
+                    self._apply_listen_ports(
+                        alt_sp, alt_hp,
+                        reason="默认端口仍被占用，临时切换到 socks:%s http:%s（停止后会尝试恢复默认）" % (alt_sp, alt_hp),
+                    )
+                    self._ports_temporarily_switched = True
         except Exception:
             pass
         try:
@@ -13499,6 +13542,21 @@ class App(ctk.CTk):
         except Exception:
             pass
         self._stats_api_probed = False
+        if restore_sysproxy:
+            try:
+                self._free_core_ports()
+            except Exception:
+                pass
+            try:
+                import time as _t
+                _t.sleep(0.25)
+            except Exception:
+                pass
+            try:
+                if (not self._port_is_busy(10808)) and (not self._port_is_busy(10809)):
+                    self._restore_default_ports()
+            except Exception:
+                pass
         self.log("代理已停止，系统代理已还原" if restore_sysproxy else "代理核心已停止（保持系统代理，热切换中）")
         try:
             self._tray_notify("Mobility", "代理已断开")
