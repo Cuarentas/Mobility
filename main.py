@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.60"
+APP_VERSION = "0.29.61"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2469,11 +2469,13 @@ class App(ctk.CTk):
         # 主题/DNS/日志/字体已移至顶部并发行；保留自定义 DNS 输入框（默认不显示）
         self.refresh_interval_combo = None
         self.refresh_custom_entry = None
-        self.dns_entry = ctk.CTkEntry(self, height=28, placeholder_text="自定义 DNS")
+        self.dns_entry = ctk.CTkEntry(self, height=28, placeholder_text="自定义 DNS，如 8.8.8.8,1.1.1.1")
         try:
-            self.dns_entry.insert(0, getattr(self, "custom_dns", None) or "8.8.8.8,1.1.1.1")
+            _cd = getattr(self, "custom_dns", None) or ""
+            if _cd:
+                self.dns_entry.insert(0, _cd)
         except Exception:
-            self.dns_entry.insert(0, "8.8.8.8,1.1.1.1")
+            pass
         self.core_proto_combos = {}
         self.direct_entry = None
         self.proxy_entry = None
@@ -5318,7 +5320,17 @@ class App(ctk.CTk):
                 return
             self.log("已发起管理员启动，请在 UAC 点「是」。当前窗口将关闭…")
             self.close_to_tray = False
-            # 轻量退出，避免长时间 stop 阻塞导致用户以为没反应
+            # 先停托盘图标，避免任务栏残留第二个图标
+            try:
+                icon = getattr(self, "tray_icon", None)
+                if icon is not None:
+                    try:
+                        icon.stop()
+                    except Exception:
+                        pass
+                    self.tray_icon = None
+            except Exception:
+                pass
             try:
                 if getattr(self, "is_running", False):
                     self.stop_proxy(restore_sysproxy=True)
@@ -5328,10 +5340,7 @@ class App(ctk.CTk):
                 self.destroy()
             except Exception:
                 pass
-            try:
-                sys.exit(0)
-            except Exception:
-                pass
+            os._exit(0)
         except Exception as e:
             self.log(f"请求管理员失败：{e}")
 
@@ -7508,20 +7517,23 @@ class App(ctk.CTk):
             pass
 
     def get_ports(self):
-        """优先用户手动填写；否则固定 10808/10809。"""
-        if getattr(self, "_user_ports_locked", False):
-            try:
-                sp_s = self._safe_widget_get("socks_entry", None)
-                hp_s = self._safe_widget_get("http_entry", None)
-                if sp_s is not None and str(sp_s).strip() and hp_s is not None and str(hp_s).strip():
-                    sp = int(str(sp_s).strip())
-                    hp = int(str(hp_s).strip())
-                    if 1 <= sp <= 65535 and 1 <= hp <= 65535 and sp != hp:
-                        return sp, hp
-            except Exception:
-                pass
-        self.socks_port, self.http_port = 10808, 10809
-        return 10808, 10809
+        """输入框有值则用用户值，否则默认 10808/10809。"""
+        try:
+            sp_s = self._safe_widget_get("socks_entry", None)
+            hp_s = self._safe_widget_get("http_entry", None)
+            sp = int(str(sp_s).strip()) if sp_s is not None and str(sp_s).strip() else 10808
+            hp = int(str(hp_s).strip()) if hp_s is not None and str(hp_s).strip() else 10809
+            if not (1 <= sp <= 65535):
+                sp = 10808
+            if not (1 <= hp <= 65535):
+                hp = 10809
+            if sp == hp:
+                hp = sp + 1 if sp < 65535 else sp - 1
+            self.socks_port, self.http_port = sp, hp
+            return sp, hp
+        except Exception:
+            self.socks_port, self.http_port = 10808, 10809
+            return 10808, 10809
 
     def set_auto_start(self, enable: bool) -> bool:
         """写入/删除当前用户开机启动项"""
@@ -8146,10 +8158,13 @@ class App(ctk.CTk):
                 self.socks_port, self.http_port = 10808, 10809
             if getattr(self, "socks_entry", None) is not None:
                 self.socks_entry.delete(0, "end")
-                self.socks_entry.insert(0, str(self.socks_port))
+                # 默认端口不写入输入框，保持空白；仅用户自定义时显示
+                if getattr(self, "_user_ports_locked", False) or int(self.socks_port or 10808) != 10808:
+                    self.socks_entry.insert(0, str(self.socks_port))
             if getattr(self, "http_entry", None) is not None:
                 self.http_entry.delete(0, "end")
-                self.http_entry.insert(0, str(self.http_port))
+                if getattr(self, "_user_ports_locked", False) or int(self.http_port or 10809) != 10809:
+                    self.http_entry.insert(0, str(self.http_port))
             rl = data.get("refresh_label") or "不自动更新"
             if rl in REFRESH_OPTIONS:
                 self.refresh_label = rl
@@ -9727,13 +9742,26 @@ class App(ctk.CTk):
             if getattr(self, "dns_entry", None) is not None:
                 cur = (self.dns_entry.get() or "").strip()
             if not cur:
-                cur = getattr(self, "custom_dns", "") or "8.8.8.8,1.1.1.1"
-            ent.insert(0, cur)
+                cur = getattr(self, "custom_dns", "") or ""
+            if cur:
+                ent.insert(0, cur)
         except Exception:
-            ent.insert(0, "8.8.8.8,1.1.1.1")
+            pass
 
         def _ok():
-            val = (ent.get() or "").strip() or "8.8.8.8,1.1.1.1"
+            val = (ent.get() or "").strip()
+            if not val:
+                self.log("未填写 DNS，已取消自定义")
+                try:
+                    self.dns_mode = "系统默认"
+                    self.dns_combo.set("系统默认")
+                except Exception:
+                    pass
+                try:
+                    dlg.destroy()
+                except Exception:
+                    pass
+                return
             try:
                 if getattr(self, "dns_entry", None) is not None:
                     self.dns_entry.delete(0, "end")
@@ -12141,13 +12169,30 @@ class App(ctk.CTk):
                 "auto-route": True,
                 "auto-detect-interface": True,
                 "strict-route": False,
-                "mtu": 1400,
+                "mtu": 1500,
                 "udp-timeout": 300,
-                "dns-hijack": ["any:53"],
+                # 不用 any:53 全局劫持，减少退出后 DNS/路由残留影响 v2rayN
+                "dns-hijack": ["198.18.0.2:53"],
                 "endpoint-independent-nat": True,
                 "auto-redirect": False,
             }
             cfg["dns"]["listen"] = "127.0.0.1:1053"
+        # 性能相关
+        cfg["tcp-concurrent"] = True
+        cfg["unified-delay"] = True
+        cfg["find-process-mode"] = "off"
+        cfg["keep-alive-interval"] = 15
+        try:
+            sn = cfg.get("sniffer") or {}
+            sn.update({
+                "enable": True,
+                "parse-pure-ip": True,
+                "force-dns-mapping": True,
+                "override-destination": False,
+            })
+            cfg["sniffer"] = sn
+        except Exception:
+            pass
         # Mihomo 支持 JSON
         path_json = self.core_dir / "mihomo.json"
         with open(path_json, "w", encoding="utf-8") as f:
@@ -12163,24 +12208,30 @@ class App(ctk.CTk):
                 method="POST",
                 headers={"Content-Type": "application/json"},
             )
-            urllib.request.urlopen(req, timeout=1.5)
+            urllib.request.urlopen(req, timeout=2.0)
             import time as _t
-            _t.sleep(0.45)
+            _t.sleep(0.8)
         except Exception:
             pass
         if getattr(self, "mihomo_process", None):
             try:
                 self.mihomo_process.terminate()
                 try:
-                    self.mihomo_process.wait(timeout=3)
+                    self.mihomo_process.wait(timeout=4)
                 except Exception:
                     self.mihomo_process.kill()
             except Exception:
                 pass
             self.mihomo_process = None
+        # 清理 TUN 可能残留的 DNS 缓存；给系统时间收回 auto-route
+        try:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.run(["ipconfig", "/flushdns"], capture_output=True, timeout=3, creationflags=flags)
+        except Exception:
+            pass
         try:
             import time as _t
-            _t.sleep(0.35)
+            _t.sleep(0.6)
         except Exception:
             pass
 
