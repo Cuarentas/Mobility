@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.53"
+APP_VERSION = "0.29.54"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2228,6 +2228,7 @@ class App(ctk.CTk):
         self.stop_btn = _ico_btn(getattr(self, "_ico_stop", None), "S", self.stop_proxy, stop=True)
         try:
             self.after(300, self._update_run_button_visual)
+            self.after(350, self.refresh_status_bar)
         except Exception:
             pass
         self.load_btn.grid(row=0, column=0, padx=_gap, pady=(0, _gap))
@@ -3268,6 +3269,7 @@ class App(ctk.CTk):
                 self.save_settings()
                 return
             self.tun_enabled = True
+            self._manual_node_lock = True
             self.save_settings()
             self.log("TUN 已开启" + ("（管理员模式）" if self.is_admin() else ""))
             self.log("正在按当前节点自动连接…")
@@ -6121,13 +6123,11 @@ class App(ctk.CTk):
                 is_adm = bool(self.is_admin())
             except Exception:
                 is_adm = False
+            parts = ["系统代理: 已设置" if en else "系统代理: 未设置"]
             if tun_on:
-                sys_txt = "系统代理: 已设置 | TUN已开"
-                if is_adm:
-                    sys_txt += "·管理员"
-            else:
-                sys_txt = "系统代理: 已设置" if en else "系统代理: 未设置"
-            self.status_sysproxy_label.configure(text=sys_txt)
+                parts.append("TUN已开")
+            parts.append("管理员" if is_adm else "普通用户")
+            self.status_sysproxy_label.configure(text=" | ".join(parts))
             try:
                 total = len([x for x in (getattr(self, "nodes", None) or []) if isinstance(x, dict)])
                 if hasattr(self, "status_count_label") and self.status_count_label:
@@ -10066,6 +10066,13 @@ class App(ctk.CTk):
         if best is None:
             self.log("没有测速成功的节点，请先点「当前分组测速」或「测速全部」")
             return
+        if bool(getattr(self, "tun_enabled", False)):
+            try:
+                self._manual_node_lock = True
+            except Exception:
+                pass
+            self.log("TUN 已开启：测速完成，保持当前节点（请手动点选切换）")
+            return
         self.current_node = best
         try:
             self._manual_node_lock = False
@@ -10915,14 +10922,6 @@ class App(ctk.CTk):
             if not enable:
                 try:
                     self.restore_proxy_backup()
-                except Exception:
-                    pass
-                try:
-                    flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-                    subprocess.run(
-                        ["netsh", "winhttp", "reset", "proxy"],
-                        capture_output=True, creationflags=flags, timeout=3,
-                    )
                 except Exception:
                     pass
                 self._proxy_owned = False
@@ -11935,12 +11934,14 @@ class App(ctk.CTk):
         if enable_tun:
             cfg["tun"] = {
                 "enable": True,
-                "stack": "system",
+                "stack": "mixed",
                 "auto-route": True,
                 "auto-detect-interface": True,
                 "strict-route": False,
-                "mtu": 9000,
+                "mtu": 1500,
+                "udp-timeout": 300,
                 "dns-hijack": ["any:53"],
+                "endpoint-independent-nat": True,
             }
             cfg["dns"]["listen"] = "127.0.0.1:1053"
         # Mihomo 支持 JSON
@@ -12296,6 +12297,13 @@ class App(ctk.CTk):
                     pass
             try:
                 self._halt_actions = False
+            except Exception:
+                pass
+            try:
+                if hasattr(self, "tun_check") and self.tun_check is not None:
+                    self.tun_enabled = bool(self.tun_check.get())
+                if getattr(self, "tun_enabled", False):
+                    self._manual_node_lock = True
             except Exception:
                 pass
             # 热切换也清理端口，并尽量回到默认 10808/10809
@@ -12727,9 +12735,9 @@ class App(ctk.CTk):
                     self.after(0, lambda c=code: self.log("代理连通探测：OK (%s)" % c))
                 else:
                     err = str(last_err)[:140] if last_err else "unknown"
-                    if getattr(self, "_manual_node_lock", False):
+                    if getattr(self, "_manual_node_lock", False) or getattr(self, "tun_enabled", False):
                         self.after(0, lambda e=err: self.log(
-                            "警告：连通探测未通过：%s（已手动选节点，不自动切换）" % e
+                            "警告：连通探测未通过：%s（TUN/手动选节点，不自动切换）" % e
                         ))
                     else:
                         self.after(0, lambda e=err: self.log(
@@ -12992,6 +13000,13 @@ class App(ctk.CTk):
 
     def start_proxy(self):
         self.after(0, lambda: self.start_btn and self.start_btn.configure(state="disabled") if self.start_btn else None)
+        try:
+            if hasattr(self, "tun_check") and self.tun_check is not None:
+                self.tun_enabled = bool(self.tun_check.get())
+            if getattr(self, "tun_enabled", False):
+                self._manual_node_lock = True
+        except Exception:
+            pass
         self.log("---------- 开始启动 ----------")
         # 清理残留核心与端口占用（解决挂起/端口被占用无法启动）
         try:
@@ -13697,12 +13712,7 @@ class App(ctk.CTk):
             self.after(0, lambda: self._update_start_btn_state(False))
         except Exception:
             pass
-        self.tun_enabled = False
-        try:
-            if hasattr(self, "tun_check"):
-                self.tun_check.deselect()
-        except Exception:
-            pass
+        # 保留用户 TUN 勾选（停止/换节点不自动关闭 TUN）
         self._run_started_at = None
         try:
             self.status_label.configure(text="未运行", font=("Microsoft YaHei UI", 14, "bold"), text_color=("#DC2626", "#F87171"))
