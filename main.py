@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.52"
+APP_VERSION = "0.29.53"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -3269,7 +3269,8 @@ class App(ctk.CTk):
                 return
             self.tun_enabled = True
             self.save_settings()
-            self.log("TUN 模式：开启，正在自动连接...")
+            self.log("TUN 已开启" + ("（管理员模式）" if self.is_admin() else ""))
+            self.log("正在按当前节点自动连接…")
             # 无论是否已在运行，都先干净停止再以 TUN 配置启动，避免半开状态
             try:
                 if self.is_running:
@@ -5926,6 +5927,18 @@ class App(ctk.CTk):
     def log(self, msg: str):
         """写界面日志（带颜色）+ logs/mobility.log。"""
         try:
+            try:
+                import time as _lt
+                key = str(msg).strip()
+                if "请先加载并选择节点" in key or "以管理员身份运行" in key:
+                    last = getattr(self, "_log_dedupe", {})
+                    now = _lt.time()
+                    if now - float(last.get(key, 0)) < 2.5:
+                        return
+                    last[key] = now
+                    self._log_dedupe = last
+            except Exception:
+                pass
             if not hasattr(self, "_log_lines"):
                 self._log_lines = []
             line = str(msg)
@@ -6103,7 +6116,18 @@ class App(ctk.CTk):
                 sp, hp = 10808, 10809
             self.status_inbound_label.configure(text="本地: socks:%s / http:%s" % (sp, hp))
             en = bool(getattr(self, "is_running", False))
-            self.status_sysproxy_label.configure(text=("系统代理: 已设置" if en else "系统代理: 未设置"))
+            tun_on = bool(getattr(self, "tun_enabled", False)) and en
+            try:
+                is_adm = bool(self.is_admin())
+            except Exception:
+                is_adm = False
+            if tun_on:
+                sys_txt = "系统代理: 已设置 | TUN已开"
+                if is_adm:
+                    sys_txt += "·管理员"
+            else:
+                sys_txt = "系统代理: 已设置" if en else "系统代理: 未设置"
+            self.status_sysproxy_label.configure(text=sys_txt)
             try:
                 total = len([x for x in (getattr(self, "nodes", None) or []) if isinstance(x, dict)])
                 if hasattr(self, "status_count_label") and self.status_count_label:
@@ -9674,6 +9698,14 @@ class App(ctk.CTk):
     def test_all(self, only_filtered: bool = False, only_group: str | None = None):
 
         self.is_testing = True
+        if bool(getattr(self, "tun_enabled", False)) and bool(getattr(self, "is_running", False)):
+            try:
+                self.log("提示：TUN 运行中，测速使用直连 TCP（避免被 TUN 劫持导致全超时）")
+            except Exception:
+                pass
+            self._tun_speedtest_tcp_only = True
+        else:
+            self._tun_speedtest_tcp_only = False
         # 用户重新测速：解除手动选节点锁定，允许测速后自动优选/故障转移
         try:
             self._manual_node_lock = False
@@ -9849,6 +9881,8 @@ class App(ctk.CTk):
             max_real = 36
             batch_size = 12
             tcp_hits = tcp_hits[:max_real]
+            if getattr(self, "_tun_speedtest_tcp_only", False):
+                tcp_hits = []
             if tcp_hits:
                 xray = None
                 try:
@@ -10881,6 +10915,14 @@ class App(ctk.CTk):
             if not enable:
                 try:
                     self.restore_proxy_backup()
+                except Exception:
+                    pass
+                try:
+                    flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+                    subprocess.run(
+                        ["netsh", "winhttp", "reset", "proxy"],
+                        capture_output=True, creationflags=flags, timeout=3,
+                    )
                 except Exception:
                     pass
                 self._proxy_owned = False
