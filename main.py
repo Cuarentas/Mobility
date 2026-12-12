@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.39"
+APP_VERSION = "0.29.40"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2031,10 +2031,11 @@ class App(ctk.CTk):
         self.live_stats_enabled = False  # 实时网速/内存，默认关闭
         self.tray_show_speed = False  # 托盘标题显示上传下载
         self.font_size = 13
-        self.hotkey_toggle = "alt+n"
-        self.hotkey_proxy = "alt+p"
-        self.hotkey_clear_proxy = "alt+x"
-        self.hotkey_set_proxy = "alt+s"
+        self.hotkey_toggle = ""
+        self.hotkey_proxy = ""
+        self.hotkey_clear_proxy = ""
+        self.hotkey_set_proxy = ""
+        self.hotkey_pac = ""
         self.proxy_mode = PROXY_MODE_DEFAULT
         self.close_to_tray = True
         self.auto_start = False
@@ -4899,7 +4900,7 @@ class App(ctk.CTk):
         """全局热键设置（对标 v2rayN：按键捕获）。"""
         win = ctk.CTkToplevel(self)
         win.title("全局热键设置")
-        win.geometry("460x380")
+        win.geometry("460x420")
         win.transient(self)
         try:
             win.grab_set()
@@ -4975,10 +4976,11 @@ class App(ctk.CTk):
             ent.bind("<FocusIn>", on_focus_in)
             return ent
 
-        e_toggle = capture_row("显示主界面", getattr(self, "hotkey_toggle", "alt+n") or "alt+n")
-        e_proxy = capture_row("启停代理", getattr(self, "hotkey_proxy", "alt+p") or "alt+p")
-        e_clear = capture_row("清除系统代理", getattr(self, "hotkey_clear_proxy", "alt+x") or "alt+x")
-        e_set = capture_row("自动配置系统代理", getattr(self, "hotkey_set_proxy", "alt+s") or "alt+s")
+        e_toggle = capture_row("显示主界面", getattr(self, "hotkey_toggle", "") or "")
+        e_proxy = capture_row("启停代理", getattr(self, "hotkey_proxy", "") or "")
+        e_clear = capture_row("清除系统代理", getattr(self, "hotkey_clear_proxy", "") or "")
+        e_set = capture_row("自动配置系统代理", getattr(self, "hotkey_set_proxy", "") or "")
+        e_pac = capture_row("PAC 模式", getattr(self, "hotkey_pac", "") or "")
 
         ctk.CTkLabel(
             win,
@@ -5002,6 +5004,7 @@ class App(ctk.CTk):
             self.hotkey_proxy = _clean(e_proxy.get())
             self.hotkey_clear_proxy = _clean(e_clear.get())
             self.hotkey_set_proxy = _clean(e_set.get())
+            self.hotkey_pac = _clean(e_pac.get())
             self.save_settings()
             try:
                 self.apply_hotkeys()
@@ -5017,15 +5020,9 @@ class App(ctk.CTk):
                 pass
 
         def on_reset():
-            for ent, val in (
-                (e_toggle, "alt+n"),
-                (e_proxy, "alt+p"),
-                (e_clear, "alt+x"),
-                (e_set, "alt+s"),
-            ):
+            for ent in (e_toggle, e_proxy, e_clear, e_set, e_pac):
                 try:
                     ent.delete(0, "end")
-                    ent.insert(0, val)
                 except Exception:
                     pass
 
@@ -5057,6 +5054,8 @@ class App(ctk.CTk):
                 keyboard.add_hotkey(self.hotkey_clear_proxy, lambda: self.after(0, self._hotkey_clear_proxy))
             if getattr(self, "hotkey_set_proxy", ""):
                 keyboard.add_hotkey(self.hotkey_set_proxy, lambda: self.after(0, self._hotkey_set_proxy))
+            if getattr(self, "hotkey_pac", ""):
+                keyboard.add_hotkey(self.hotkey_pac, lambda: self.after(0, self._hotkey_pac_mode))
         except Exception as e:
             self.log(f"注册热键失败：{e}")
 
@@ -5076,6 +5075,39 @@ class App(ctk.CTk):
                 self.log("热键：配置系统代理失败")
         except Exception as e:
             self.log(f"热键配置代理失败：{e}")
+
+    def _hotkey_pac_mode(self):
+        """热键：切换到 PAC 模式并应用系统代理。"""
+        try:
+            self.proxy_mode = "PAC模式"
+            try:
+                if getattr(self, "mode_combo", None) is not None:
+                    # 尝试设置下拉
+                    vals = []
+                    try:
+                        vals = list(self.mode_combo.cget("values") or [])
+                    except Exception:
+                        vals = []
+                    for cand in ("PAC模式", "PAC 模式", "PAC"):
+                        if cand in vals:
+                            self.mode_combo.set(cand)
+                            break
+            except Exception:
+                pass
+            _, http_port = self.get_ports()
+            ok = False
+            try:
+                ok = bool(self.set_system_proxy(True, port=int(http_port), pac=True))
+            except Exception:
+                try:
+                    ok = bool(self.apply_system_proxy_for_mode(http_port))
+                except Exception:
+                    ok = False
+            self.save_settings()
+            self.log("热键：已切换 PAC 模式" + ("并设置系统代理" if ok else "（请先启动代理）"))
+        except Exception as e:
+            self.log("热键 PAC 失败：%s" % e)
+
 
     def toggle_window_visibility(self):
         try:
@@ -7780,6 +7812,7 @@ class App(ctk.CTk):
             self.hotkey_toggle = data.get("hotkey_toggle") or "ctrl+shift+m"
             self.hotkey_proxy = data.get("hotkey_proxy") or "ctrl+shift+p"
             self.hotkey_clear_proxy = data.get("hotkey_clear_proxy") or ""
+            self.hotkey_pac = data.get("hotkey_pac", "") or ""
             self.hotkey_set_proxy = data.get("hotkey_set_proxy") or ""
             ts = data.get("tun_settings") or {}
             self.tun_settings = dict(DEFAULT_TUN_SETTINGS)
@@ -10505,7 +10538,7 @@ class App(ctk.CTk):
         return ok
 
     def kill_stale_core_processes(self):
-        """只结束后台由本软件拉起的核心进程，绝不按进程名全局 taskkill（会误杀 v2rayN 的 xray）。"""
+        """结束后台由本软件拉起的核心，并释放被残留核心占用的本地端口。"""
         procs = []
         for attr in ("xray_process", "singbox_process", "mihomo_process", "hysteria_process"):
             proc = getattr(self, attr, None)
@@ -10521,7 +10554,65 @@ class App(ctk.CTk):
                 setattr(self, attr, None)
             except Exception:
                 pass
-        # 不再使用 taskkill /IM xray.exe —— 那会杀掉 v2rayN 正在用的核心
+        try:
+            self._free_core_ports()
+        except Exception:
+            pass
+
+    def _free_core_ports(self):
+        """释放被 mihomo/xray/sing-box 占用的 SOCKS/HTTP 端口（按 PID，避免误杀 v2rayN 若端口不同）。"""
+        if sys.platform != "win32":
+            return
+        try:
+            ports = [int(self.get_ports()[0]), int(self.get_ports()[1])]
+        except Exception:
+            ports = [10808, 10809]
+        allow = {
+            "mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe",
+            "hysteria.exe", "hysteria2.exe",
+        }
+        flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+        try:
+            out = subprocess.check_output(
+                ["netstat", "-ano", "-p", "tcp"],
+                creationflags=flags, text=True, errors="ignore",
+            )
+        except Exception:
+            return
+        pids = set()
+        for line in (out or "").splitlines():
+            ls = line.strip()
+            up = ls.upper()
+            if "LISTENING" not in up and "侦听" not in ls:
+                continue
+            for port in ports:
+                if (":%s " % port) in ls or ls.endswith(":%s" % port) or (":%s\t" % port) in ls:
+                    parts = ls.split()
+                    if parts and parts[-1].isdigit() and int(parts[-1]) > 0:
+                        pids.add(parts[-1])
+                elif (":%s" % port) in ls:
+                    parts = ls.split()
+                    if parts and parts[-1].isdigit() and int(parts[-1]) > 0:
+                        pids.add(parts[-1])
+        for pid in pids:
+            name = ""
+            try:
+                po = subprocess.check_output(
+                    ["tasklist", "/FI", "PID eq %s" % pid, "/FO", "CSV", "/NH"],
+                    creationflags=flags, text=True, errors="ignore",
+                )
+                name = (po or "").strip().strip('"').split('","')[0].strip('"').lower()
+            except Exception:
+                name = ""
+            if name not in allow:
+                continue
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(pid)],
+                    capture_output=True, creationflags=flags,
+                )
+            except Exception:
+                pass
 
     def restore_network_environment(self, kill_cores: bool = True):
         """停止核心并还原系统代理（优先还原进入前的设置，兼容 v2rayN）。"""
@@ -11616,7 +11707,7 @@ class App(ctk.CTk):
                 "enable": True,
                 "force-dns-mapping": True,
                 "parse-pure-ip": True,
-                "override-destination": True,
+                "override-destination": False,
                 "sniff": {
                     "HTTP": {"ports": [80, 443]},
                     "TLS": {"ports": [443, 8443]},
@@ -12632,7 +12723,11 @@ class App(ctk.CTk):
     def start_proxy(self):
         self.after(0, lambda: self.start_btn and self.start_btn.configure(state="disabled") if self.start_btn else None)
         self.log("---------- 开始启动 ----------")
-        # 清理可能残留的核心进程，保证冷启动勾选 TUN 与二次启动路径一致
+        # 清理残留核心与端口占用（解决挂起/端口被占用无法启动）
+        try:
+            self.kill_stale_core_processes()
+        except Exception:
+            pass
         try:
             if getattr(self, "singbox_process", None):
                 self.stop_singbox()
@@ -12641,6 +12736,16 @@ class App(ctk.CTk):
         try:
             if getattr(self, "mihomo_process", None):
                 self.stop_mihomo()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "xray_process", None):
+                try:
+                    if self.xray_process.poll() is None:
+                        self.xray_process.kill()
+                except Exception:
+                    pass
+                self.xray_process = None
         except Exception:
             pass
 
