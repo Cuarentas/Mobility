@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.51"
+APP_VERSION = "0.29.52"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2372,19 +2372,19 @@ class App(ctk.CTk):
         self.node_combo = None
 
         try:
-            rw = max(280, min(340, int((getattr(self, "_ui_screen", (1200, 800))[0]) * 0.16)))
+            rw = max(210, min(240, int((getattr(self, "_ui_screen", (1200, 800))[0]) * 0.12)))
         except Exception:
-            rw = 300
+            rw = 220
         right_wrap = ctk.CTkFrame(mid, width=rw)
         right_wrap.pack(side="right", fill="y")
         right_wrap.pack_propagate(False)
-        right = ctk.CTkScrollableFrame(right_wrap, width=max(260, rw - 16))
+        right = ctk.CTkScrollableFrame(right_wrap, width=max(196, rw - 12))
         right.pack(fill="both", expand=True)
         ctk.CTkLabel(right, text="⚙ 设置", font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w", padx=8, pady=(6, 6))
 
         self.tray_check = ctk.CTkSwitch(right, text="关闭到托盘", command=self.on_tray_option)
         self.tray_check.select()
-        self.tray_check.pack(anchor="w", padx=8, pady=6)
+        self.tray_check.pack(anchor="w", padx=6, pady=3)
         self.autostart_check = ctk.CTkSwitch(right, text="开机自启", command=self.on_autostart_option)
         self.autostart_check.pack(anchor="w", padx=8, pady=6)
         self.autoconnect_check = ctk.CTkSwitch(right, text="启动自动连接", command=self.on_autoconnect_option)
@@ -2430,7 +2430,7 @@ class App(ctk.CTk):
         self.http_entry.insert(0, "10809")
         self.http_entry.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
-        self.apply_port_btn = ctk.CTkButton(right, text="应用端口", height=30, command=self.apply_ports)
+        self.apply_port_btn = ctk.CTkButton(right, text="应用端口", height=28, command=self.apply_ports)
         self.apply_port_btn.pack(fill="x", padx=8, pady=(6, 4))
 
         ctk.CTkLabel(right, text="主题", font=("Microsoft YaHei UI", 12)).pack(anchor="w", padx=8, pady=(8, 2))
@@ -2469,9 +2469,9 @@ class App(ctk.CTk):
         self.font_combo.pack(fill="x", padx=8)
 
         # 右侧按钮区
-        bh = 30
+        bh = 26
         btn_box = ctk.CTkFrame(right, fg_color="transparent")
-        btn_box.pack(fill="x", padx=10, pady=(6, 8))
+        btn_box.pack(fill="x", padx=4, pady=(4, 6))
         btn_box.grid_columnconfigure(0, weight=1, uniform="btn")
         btn_box.grid_columnconfigure(1, weight=1, uniform="btn")
 
@@ -10759,7 +10759,7 @@ class App(ctk.CTk):
                     pass
             try:
                 import time as _t
-                _t.sleep(0.5)
+                _t.sleep(0.12)
             except Exception:
                 pass
 
@@ -12270,7 +12270,7 @@ class App(ctk.CTk):
                 import time as _t
                 _t.sleep(0.4)
                 self._free_core_ports()
-                _t.sleep(0.25)
+                _t.sleep(0.08)
                 if (not self._port_is_busy(10808)) and (not self._port_is_busy(10809)):
                     self._restore_default_ports()
             except Exception:
@@ -12963,7 +12963,7 @@ class App(ctk.CTk):
                 try:
                     subprocess.run(
                         ["taskkill", "/F", "/IM", im, "/T"],
-                        capture_output=True, creationflags=flags, timeout=8,
+                        capture_output=True, creationflags=flags, timeout=3,
                     )
                 except Exception:
                     pass
@@ -12973,11 +12973,11 @@ class App(ctk.CTk):
                 self._free_core_ports()
             except Exception:
                 pass
-            _t.sleep(0.35)
+            _t.sleep(0.1)
             prefer_sp, prefer_hp = 10808, 10809
             # 固定默认端口；用户可在输入框自行修改后点「应用端口」
             if not getattr(self, "_user_ports_locked", False):
-                for _round in range(3):
+                for _round in range(2):
                     if (not self._port_is_busy(prefer_sp)) and (not self._port_is_busy(prefer_hp)):
                         break
                     for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
@@ -12992,7 +12992,7 @@ class App(ctk.CTk):
                         self._free_core_ports()
                     except Exception:
                         pass
-                    _t.sleep(0.45)
+                    _t.sleep(0.12)
                 self._apply_listen_ports(prefer_sp, prefer_hp)
                 self._ports_temporarily_switched = False
                 if self._port_is_busy(prefer_sp) or self._port_is_busy(prefer_hp):
@@ -13021,7 +13021,7 @@ class App(ctk.CTk):
             pass
         try:
             import time as _t
-            _t.sleep(0.35)
+            _t.sleep(0.1)
         except Exception:
             pass
         try:
@@ -13678,7 +13678,7 @@ class App(ctk.CTk):
                 pass
             try:
                 import time as _t
-                _t.sleep(0.35)
+                _t.sleep(0.1)
             except Exception:
                 pass
             try:
@@ -13693,7 +13693,7 @@ class App(ctk.CTk):
                         except Exception:
                             pass
                     import time as _t2
-                    _t2.sleep(0.3)
+                    _t2.sleep(0.1)
                     self._restore_default_ports()
                     try:
                         self.save_settings()
@@ -13789,20 +13789,17 @@ class App(ctk.CTk):
                 continue
 
     def on_closing(self):
-        # 退出前释放 10808/10809，让其它软件可再占用
+        # 退出前快速释放端口（避免长时间卡顿）
         try:
-            self.stop_proxy(restore_sysproxy=True)
-        except Exception:
-            pass
-        try:
-            self._free_core_ports()
+            if getattr(self, "is_running", False):
+                self.stop_proxy(restore_sysproxy=True)
         except Exception:
             pass
         try:
             flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
             for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
                 try:
-                    subprocess.run(["taskkill", "/F", "/IM", im, "/T"], capture_output=True, creationflags=flags, timeout=5)
+                    subprocess.run(["taskkill", "/F", "/IM", im, "/T"], capture_output=True, creationflags=flags, timeout=2)
                 except Exception:
                     pass
         except Exception:
