@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.42"
+APP_VERSION = "0.29.43"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -3493,6 +3493,72 @@ class App(ctk.CTk):
             getattr(self, "sub_menu_btn", None),
         )
 
+
+    def _ask_string_dialog(self, title: str, prompt: str, initial: str = "", max_len: int = 0):
+        """统一风格输入框（带软件图标），替代 tkinter.simpledialog。"""
+        result = {"value": None}
+        win = ctk.CTkToplevel(self)
+        win.title(title)
+        win.geometry("400x210")
+        win.transient(self)
+        try:
+            win.grab_set()
+        except Exception:
+            pass
+        try:
+            ico = self.icons_dir / "mobility.ico"
+            if ico.exists():
+                win.iconbitmap(str(ico))
+        except Exception:
+            pass
+        ctk.CTkLabel(win, text=title, font=("Microsoft YaHei UI", 15, "bold")).pack(
+            anchor="w", padx=20, pady=(16, 6)
+        )
+        ctk.CTkLabel(
+            win, text=prompt, font=("Microsoft YaHei UI", 12),
+            text_color=("gray40", "gray60"), justify="left",
+        ).pack(anchor="w", padx=20, pady=(0, 8))
+        entry = ctk.CTkEntry(win, height=34)
+        if initial:
+            entry.insert(0, str(initial))
+        entry.pack(fill="x", padx=20, pady=4)
+        try:
+            entry.focus_set()
+        except Exception:
+            pass
+        btns = ctk.CTkFrame(win, fg_color="transparent")
+        btns.pack(fill="x", padx=20, pady=(16, 16))
+
+        def on_ok():
+            val = entry.get()
+            if max_len and val is not None:
+                val = str(val)[:max_len]
+            result["value"] = val
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        def on_cancel():
+            result["value"] = None
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        ctk.CTkButton(btns, text="取消", width=80, command=on_cancel).pack(side="right", padx=(8, 0))
+        ctk.CTkButton(btns, text="确定", width=80, command=on_ok).pack(side="right")
+        try:
+            entry.bind("<Return>", lambda e: on_ok())
+            win.bind("<Escape>", lambda e: on_cancel())
+        except Exception:
+            pass
+        try:
+            self.wait_window(win)
+        except Exception:
+            pass
+        return result["value"]
+
     def open_group_context_menu(self, group_name: str, anchor_widget=None):
         """分组栏右键二级菜单：重命名 + 订阅更新。"""
         gname = (group_name or "").strip()
@@ -3515,25 +3581,22 @@ class App(ctk.CTk):
 
     def _dialog_custom_refresh_hours(self):
         """订阅更新：用户填写小时数（最多 3 字符），留空=不自动更新。"""
+        cur = getattr(self, "_custom_refresh_hours", 0) or 0
+        init = ""
+        if cur and float(cur) > 0:
+            init = ("%g" % float(cur))[:3]
         try:
-            import tkinter.simpledialog as simpledialog
-            cur = getattr(self, "_custom_refresh_hours", 0) or 0
-            init = ""
-            if cur and float(cur) > 0:
-                # 最多 3 字符展示
-                s = ("%g" % float(cur))[:3]
-                init = s
-            raw = simpledialog.askstring(
+            raw = self._ask_string_dialog(
                 "订阅更新",
-                "订阅更新：____小时\n（填写数字，最多 3 个字符；留空或不填 = 不自动更新）",
-                initialvalue=init,
-                parent=self,
+                "填写自动更新间隔（小时，最多 3 个字符）\n留空或不填 = 不自动更新",
+                initial=init,
+                max_len=3,
             )
         except Exception as e:
             self.log("无法打开订阅更新对话框：%s" % e)
             return
         if raw is None:
-            return  # 用户取消
+            return
         text = str(raw).strip()[:3]
         if not text:
             self._custom_refresh_hours = 0
@@ -3576,17 +3639,15 @@ class App(ctk.CTk):
                 return
             old_g = (node.get("_group") or node.get("group") or "").strip() or "未分组"
         try:
-            import tkinter.simpledialog as simpledialog
             base = old_g
             for pref in ("在线：", "在线:", "本地：", "本地:"):
                 if base.startswith(pref):
                     base = base[len(pref):]
                     break
-            new_base = simpledialog.askstring(
+            new_base = self._ask_string_dialog(
                 "重命名分组",
                 "当前分组：%s\n请输入新名称（自动保留 在线/本地 前缀）：" % old_g,
-                initialvalue=base,
-                parent=self,
+                initial=base,
             )
         except Exception as e:
             self.log("无法打开改名对话框：%s" % e)
@@ -9089,7 +9150,6 @@ class App(ctk.CTk):
             ok = messagebox.askyesno(
                 "删除所有订阅",
                 "将删除全部在线订阅与本地导入分组及所有节点，此操作不可恢复。确定？",
-                parent=self,
             )
         except Exception:
             ok = True
@@ -9130,8 +9190,7 @@ class App(ctk.CTk):
             self.log("请先选择要改名的订阅")
             return
         try:
-            import tkinter.simpledialog as simpledialog
-            new_name = simpledialog.askstring("订阅改名", f"当前名称：{name}\n请输入新名称：", parent=self)
+            new_name = self._ask_string_dialog("订阅改名", f"当前名称：{name}\n请输入新名称：")
         except Exception:
             new_name = None
         if not new_name:
@@ -10586,75 +10645,51 @@ class App(ctk.CTk):
         except Exception:
             pass
 
+    def _port_is_busy(self, port: int) -> bool:
+        try:
+            import socket
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(0.25)
+            busy = s.connect_ex(("127.0.0.1", int(port))) == 0
+            s.close()
+            return busy
+        except Exception:
+            return False
+
     def _free_core_ports(self):
-        """释放本软件 core 目录下核心进程，并清理占用本地端口的残留核心。"""
+        """释放被残留核心占用的本地端口；挂起进程用 taskkill /IM 兜底。"""
         if sys.platform != "win32":
             return
-        flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-        core_dir = ""
         try:
-            core_dir = str(Path(self.core_dir).resolve()).lower()
+            flags = subprocess.CREATE_NO_WINDOW
         except Exception:
-            try:
-                core_dir = str(self.core_dir).lower()
-            except Exception:
-                core_dir = ""
+            flags = 0
         allow_names = {
             "mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe",
             "hysteria.exe", "hysteria2.exe",
         }
-        # 1) 按可执行路径：只杀位于本软件 core 目录的核心
-        try:
-            out = subprocess.check_output(
-                ["wmic", "process", "get", "ProcessId,ExecutablePath", "/FORMAT:CSV"],
-                creationflags=flags, text=True, errors="ignore",
-            )
-            for line in (out or "").splitlines():
-                line = line.strip()
-                if not line or line.lower().startswith("node,"):
-                    continue
-                parts = [p.strip().strip('"') for p in line.split(",")]
-                if len(parts) < 3:
-                    continue
-                path = parts[-2] if len(parts) >= 3 else ""
-                pid = parts[-1]
-                if not pid.isdigit():
-                    continue
-                pl = (path or "").lower().replace("/", "\\")
-                cd = core_dir.replace("/", "\\")
-                if cd and cd in pl:
-                    try:
-                        subprocess.run(
-                            ["taskkill", "/F", "/PID", pid],
-                            capture_output=True, creationflags=flags,
-                        )
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-        # 2) 再按端口占用兜底（仅核心进程名）
         try:
             ports = [int(self.get_ports()[0]), int(self.get_ports()[1])]
         except Exception:
             ports = [10808, 10809]
+        pids = set()
         try:
             out = subprocess.check_output(
                 ["netstat", "-ano", "-p", "tcp"],
                 creationflags=flags, text=True, errors="ignore",
             )
+            for line in (out or "").splitlines():
+                ls = line.strip()
+                up = ls.upper()
+                if "LISTENING" not in up and "侦听" not in ls:
+                    continue
+                for port in ports:
+                    if (":%s" % port) in ls:
+                        parts = ls.split()
+                        if parts and parts[-1].isdigit() and int(parts[-1]) > 0:
+                            pids.add(parts[-1])
         except Exception:
-            out = ""
-        pids = set()
-        for line in (out or "").splitlines():
-            ls = line.strip()
-            up = ls.upper()
-            if "LISTENING" not in up and "侦听" not in ls:
-                continue
-            for port in ports:
-                if (":%s" % port) in ls:
-                    parts = ls.split()
-                    if parts and parts[-1].isdigit() and int(parts[-1]) > 0:
-                        pids.add(parts[-1])
+            pass
         for pid in pids:
             name = ""
             try:
@@ -10665,13 +10700,26 @@ class App(ctk.CTk):
                 name = (po or "").strip().strip('"').split('","')[0].strip('"').lower()
             except Exception:
                 name = ""
-            if name not in allow_names:
-                continue
+            if name in allow_names:
+                try:
+                    subprocess.run(
+                        ["taskkill", "/F", "/PID", str(pid)],
+                        capture_output=True, creationflags=flags,
+                    )
+                except Exception:
+                    pass
+        if any(self._port_is_busy(p) for p in ports):
+            for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
+                try:
+                    subprocess.run(
+                        ["taskkill", "/F", "/IM", im],
+                        capture_output=True, creationflags=flags,
+                    )
+                except Exception:
+                    pass
             try:
-                subprocess.run(
-                    ["taskkill", "/F", "/PID", str(pid)],
-                    capture_output=True, creationflags=flags,
-                )
+                import time as _t
+                _t.sleep(0.5)
             except Exception:
                 pass
 
@@ -12807,6 +12855,15 @@ class App(ctk.CTk):
                 except Exception:
                     pass
                 self.xray_process = None
+        except Exception:
+            pass
+        try:
+            import time as _t
+            _t.sleep(0.35)
+        except Exception:
+            pass
+        try:
+            self._free_core_ports()
         except Exception:
             pass
 
