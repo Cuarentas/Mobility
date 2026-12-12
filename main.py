@@ -44,8 +44,8 @@ TUN_MTU_OPTIONS = ["9000", "1500", "1400", "1280"]
 DEFAULT_TUN_SETTINGS = {
     "auto_route": True,
     "strict_route": False,
-    "stack": "system",
-    "mtu": 1400,
+    "stack": "mixed",
+    "mtu": 1500,
     "enable_ipv6": False,
     "route_exclude": "",
     "ipv4_address": "172.19.0.1/30",
@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.59"
+APP_VERSION = "0.29.60"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -3182,8 +3182,11 @@ class App(ctk.CTk):
         """按用户在「核心设置」中的映射选择核心。
         - 指定 Xray / sing-box / Mihomo：严格使用，不再改判
         - 选择「自动」：再按协议做推荐
+        - TUN 开启时统一走 Mihomo（自带 TUN，避免 Xray+sing-box 双跳慢）
         - Xray 26+：REALITY 仅支持 RAW/XHTTP/gRPC，WS+REALITY 自动走 sing-box
         """
+        if bool(getattr(self, "tun_enabled", False)):
+            return "Mihomo"
         proto = (node.get("protocol") or "").lower()
         if proto == "ss":
             proto = "shadowsocks"
@@ -3235,7 +3238,7 @@ class App(ctk.CTk):
     def on_tun_toggle(self):
         enabled = bool(self.tun_check.get()) if hasattr(self, "tun_check") else False
         if enabled and not self.is_admin():
-            self.log("启用 TUN 失败：必须「以管理员身份运行」。请退出后右键 Mobility.exe → 以管理员身份运行 → 再打开 TUN")
+            self.log("启用 TUN 失败：需要管理员权限。请点击右侧「管理员运行」按钮，在 UAC 确认后重新打开 TUN")
             try:
                 self.tun_check.deselect()
             except Exception:
@@ -6160,22 +6163,17 @@ class App(ctk.CTk):
             except Exception:
                 is_adm = False
             owned = bool(getattr(self, "_proxy_owned", False))
-            # 与顶部「运行中/未运行」保持同一语义
+            # 与顶部状态一致，不重复堆叠
             if en:
                 if tun_on:
-                    conn = "连接: 运行中(TUN)"
+                    conn = "连接: 运行中 · TUN"
                 elif owned:
-                    conn = "连接: 运行中(系统代理)"
+                    conn = "连接: 运行中 · 系统代理"
                 else:
                     conn = "连接: 运行中"
             else:
                 conn = "连接: 未运行"
-            parts = [conn]
-            if en and tun_on:
-                parts.append("TUN")
-            if en and owned:
-                parts.append("系统代理已设")
-            parts.append("管理员" if is_adm else "普通用户")
+            parts = [conn, "管理员" if is_adm else "普通用户"]
             self.status_sysproxy_label.configure(text=" | ".join(parts))
             try:
                 total = len([x for x in (getattr(self, "nodes", None) or []) if isinstance(x, dict)])
@@ -7638,17 +7636,31 @@ class App(ctk.CTk):
             pass
 
     def _on_window_map(self, event=None):
-        """最小化恢复：不做挂起/重绘，避免黑屏。"""
+        """最小化恢复：短暂停 UI 重绘，再轻量恢复，减轻黑屏闪烁。"""
         try:
             if event is not None and getattr(event, "widget", None) is not self:
                 return
         except Exception:
             return
         try:
-            self._restoring_window = False
-            self._suspend_ui_refresh = False
+            self._restoring_window = True
+            self._suspend_ui_refresh = True
         except Exception:
             pass
+        def _resume():
+            try:
+                self._restoring_window = False
+                self._suspend_ui_refresh = False
+            except Exception:
+                pass
+            try:
+                self._update_run_button_visual()
+            except Exception:
+                pass
+        try:
+            self.after(120, _resume)
+        except Exception:
+            _resume()
 
     def _on_window_unmap(self, event=None):
         try:
@@ -10632,8 +10644,9 @@ class App(ctk.CTk):
 
 
     def apply_system_proxy_for_mode(self, port: int) -> bool:
-        # TUN 同时设置系统代理，避免部分应用不走 TUN 导致「完全没网」
-        # 退出时严格还原备份，避免影响 v2rayN
+        # TUN 模式不写系统代理，避免退出后干扰 v2rayN；流量走虚拟网卡
+        if bool(getattr(self, "tun_enabled", False)):
+            return True
         mode = getattr(self, "proxy_mode", "") or ""
         if "PAC" in mode:
             # 现代 Windows/浏览器常忽略 file:// PAC，导致网页全挂。
@@ -13363,6 +13376,11 @@ class App(ctk.CTk):
         if (node.get("protocol") or "").lower() == "masque":
             self.log("提示：MASQUE 使用 Mihomo；规则模式=国内直连+境外代理")
             core_name = "Mihomo"
+        if bool(getattr(self, "tun_enabled", False)):
+            if core_name != "Mihomo":
+                self.log("TUN 模式：统一使用 Mihomo 核心（避免双跳）")
+            core_name = "Mihomo"
+            self.proxy_core = core_name
             self.proxy_core = core_name
 
         try:
@@ -13756,11 +13774,11 @@ class App(ctk.CTk):
                     self.log(f"等待本地 SOCKS {socks_port} 超时，TUN 可能无法转发")
                 else:
                     self.log(f"本地 SOCKS {socks_port} 已就绪")
-                # 2) 系统代理（浏览器兼容）
-                if self.apply_system_proxy_for_mode(http_port):
-                    self.log(f"系统代理已设置 127.0.0.1:{http_port}（浏览器兼容）")
-                else:
-                    self.log("系统代理设置失败，仅依赖 TUN")
+                # TUN 不写系统代理
+                try:
+                    self.log("TUN 模式：不设置系统代理（流量走虚拟网卡）")
+                except Exception:
+                    pass
                 sb = ensure_singbox(self.core_dir, log_fn=self.log)
                 if not sb:
                     self.log("未找到 sing-box，无法启用 TUN")
@@ -14088,9 +14106,23 @@ class App(ctk.CTk):
                     pass
         except Exception:
             pass
-        # 若注册表仍指向本软件端口，强制清掉
+        # 退出后再等核心拆路由，并强制清理残留系统代理
+        try:
+            import time as _t
+            _t.sleep(0.6)
+        except Exception:
+            pass
         try:
             self._force_clear_our_proxy_if_stale()
+        except Exception:
+            pass
+        try:
+            self.restore_proxy_backup()
+        except Exception:
+            pass
+        try:
+            self._notify_proxy_change()
+            self._notify_proxy_change()
         except Exception:
             pass
         try:
