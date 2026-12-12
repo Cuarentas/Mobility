@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.61"
+APP_VERSION = "0.29.62"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1871,26 +1871,38 @@ def build_outbound(node: dict) -> dict:
         }
 
     if protocol == "trojan":
+        network = str(node.get("network") or node.get("type") or "tcp").lower().strip() or "tcp"
+        if network in ("websocket", "ws"):
+            network = "ws"
+        sni = (node.get("sni") or node.get("host") or node.get("address") or "")
+        fp = str(node.get("fp") or "").strip()
+        if fp in ("none", "0"):
+            fp = ""
         stream = {
-            "network": node.get("network", "tcp"),
-            "security": node.get("security") or "tls",
-            "tlsSettings": {
-                "serverName": node.get("sni") or node["address"],
-            },
+            "network": network,
+            "security": "tls",
+            "tlsSettings": {"serverName": sni},
         }
-        if node.get("fp"):
-            stream["tlsSettings"]["fingerprint"] = node["fp"]
-        if node.get("network") == "ws":
-            stream["wsSettings"] = build_ws_settings(node, node.get("sni") or node.get("host") or node.get("address") or "")
-
+        if fp:
+            stream["tlsSettings"]["fingerprint"] = fp
+        if network == "ws":
+            stream["wsSettings"] = build_ws_settings(node, sni)
+        try:
+            port_i = int(node.get("port") or 443)
+        except Exception:
+            port_i = 443
+        pwd = str(node.get("password") or node.get("uuid") or "").strip()
+        addr = str(node.get("address") or "").strip()
+        if not addr or not pwd:
+            return None
         return {
             "tag": "proxy",
             "protocol": "trojan",
             "settings": {
                 "servers": [{
-                    "address": node["address"],
-                    "port": node["port"],
-                    "password": node["password"],
+                    "address": addr,
+                    "port": port_i,
+                    "password": pwd,
                 }]
             },
             "streamSettings": stream,
@@ -2450,8 +2462,7 @@ class App(ctk.CTk):
         pr1.grid_columnconfigure(1, weight=1)
         ctk.CTkLabel(pr1, text="SOCKS", width=56, anchor="w",
                      font=("Microsoft YaHei UI", 12)).grid(row=0, column=0, sticky="w")
-        self.socks_entry = ctk.CTkEntry(pr1, height=30, font=("Consolas", 13))
-        self.socks_entry.insert(0, "10808")
+        self.socks_entry = ctk.CTkEntry(pr1, height=30, font=("Consolas", 13), placeholder_text="默认 10808")
         self.socks_entry.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
         pr2 = ctk.CTkFrame(right, fg_color="transparent")
@@ -2459,8 +2470,7 @@ class App(ctk.CTk):
         pr2.grid_columnconfigure(1, weight=1)
         ctk.CTkLabel(pr2, text="HTTP", width=56, anchor="w",
                      font=("Microsoft YaHei UI", 12)).grid(row=0, column=0, sticky="w")
-        self.http_entry = ctk.CTkEntry(pr2, height=30, font=("Consolas", 13))
-        self.http_entry.insert(0, "10809")
+        self.http_entry = ctk.CTkEntry(pr2, height=30, font=("Consolas", 13), placeholder_text="默认 10809")
         self.http_entry.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
         self.apply_port_btn = ctk.CTkButton(right, text="应用端口", height=28, command=self.apply_ports)
@@ -3184,11 +3194,9 @@ class App(ctk.CTk):
         """按用户在「核心设置」中的映射选择核心。
         - 指定 Xray / sing-box / Mihomo：严格使用，不再改判
         - 选择「自动」：再按协议做推荐
-        - TUN 开启时统一走 Mihomo（自带 TUN，避免 Xray+sing-box 双跳慢）
+        - TUN 时：按协议自动选核（Mihomo 用自带 TUN；Xray/sing-box 用 sing-box TUN）
         - Xray 26+：REALITY 仅支持 RAW/XHTTP/gRPC，WS+REALITY 自动走 sing-box
         """
-        if bool(getattr(self, "tun_enabled", False)):
-            return "Mihomo"
         proto = (node.get("protocol") or "").lower()
         if proto == "ss":
             proto = "shadowsocks"
@@ -12227,11 +12235,19 @@ class App(ctk.CTk):
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             subprocess.run(["ipconfig", "/flushdns"], capture_output=True, timeout=3, creationflags=flags)
+            for _name in ("Meta", "mihomo", "Mihomo", "sing-tun", "singbox_tun"):
+                try:
+                    subprocess.run(
+                        ["netsh", "interface", "set", "interface", "name=%s" % _name, "admin=DISABLED"],
+                        capture_output=True, timeout=2, creationflags=flags,
+                    )
+                except Exception:
+                    pass
         except Exception:
             pass
         try:
             import time as _t
-            _t.sleep(0.6)
+            _t.sleep(0.8)
         except Exception:
             pass
 
@@ -13427,11 +13443,6 @@ class App(ctk.CTk):
         if (node.get("protocol") or "").lower() == "masque":
             self.log("提示：MASQUE 使用 Mihomo；规则模式=国内直连+境外代理")
             core_name = "Mihomo"
-        if bool(getattr(self, "tun_enabled", False)):
-            if core_name != "Mihomo":
-                self.log("TUN 模式：统一使用 Mihomo 核心（避免双跳）")
-            core_name = "Mihomo"
-            self.proxy_core = core_name
             self.proxy_core = core_name
 
         try:
