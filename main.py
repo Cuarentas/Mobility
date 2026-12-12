@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.62"
+APP_VERSION = "0.29.63"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1403,7 +1403,7 @@ def batch_real_delay_test(nodes, xray_path, work_dir, timeout=5.0, log_fn=None):
     work_dir = Path(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
     inbounds, outbounds, rules = [], [], []
-    outbounds.append({"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "UseIPv4"}})
+    outbounds.append({"tag": "direct", "protocol": "freedom", "settings": {}})
     outbounds.append({"tag": "block", "protocol": "blackhole"})
     port_base = 29100
     index_map = []
@@ -2043,11 +2043,11 @@ class App(ctk.CTk):
         self.routing_extra_ip_direct = ""
         self.routing_extra_ip_proxy = ""
         self.routing_abroad_only = False
-        self.health_check_enabled = True
+        self.health_check_enabled = False
         self.health_check_interval_min = 5
         self._health_job = None
         self._sub_refresh_fail_count = 0
-        self.notify_enabled = True
+        self.notify_enabled = False
         self.favorite_keys = []
         self.recent_keys = []
         self.proxy_core = "Xray"
@@ -2061,7 +2061,7 @@ class App(ctk.CTk):
         self.hotkey_set_proxy = ""
         self.hotkey_pac = ""
         self.proxy_mode = PROXY_MODE_DEFAULT
-        self.close_to_tray = True
+        self.close_to_tray = False
         self.auto_start = False
         self.auto_connect = False
         self.socks_port = 10808
@@ -2428,7 +2428,6 @@ class App(ctk.CTk):
         ctk.CTkLabel(right, text="⚙ 设置", font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w", padx=8, pady=(6, 6))
 
         self.tray_check = ctk.CTkSwitch(right, text="关闭到托盘", command=self.on_tray_option)
-        self.tray_check.select()
         self.tray_check.pack(anchor="w", padx=6, pady=3)
         self.autostart_check = ctk.CTkSwitch(right, text="开机自启", command=self.on_autostart_option)
         self.autostart_check.pack(anchor="w", padx=8, pady=6)
@@ -2442,14 +2441,14 @@ class App(ctk.CTk):
         self.tun_check.pack(anchor="w", padx=8, pady=6)
         self.health_check = ctk.CTkSwitch(right, text="节点健康巡检", command=self.on_health_check_option)
         self.health_check.pack(anchor="w", padx=8, pady=6)
-        if getattr(self, "health_check_enabled", True):
+        if getattr(self, "health_check_enabled", False):
             try:
                 self.health_check.select()
             except Exception:
                 pass
         self.notify_check = ctk.CTkSwitch(right, text="重要事件通知", command=self.on_notify_option)
         self.notify_check.pack(anchor="w", padx=8, pady=6)
-        if getattr(self, "notify_enabled", True):
+        if getattr(self, "notify_enabled", False):
             try:
                 self.notify_check.select()
             except Exception:
@@ -10095,8 +10094,18 @@ class App(ctk.CTk):
                                 self.nodes[gi]["_latency_kind"] = "real"
                                 real_ok += 1
                             else:
-                                # TCP 通但代理不通 → 记超时，避免误选
-                                self.nodes[gi]["latency"] = -1
+                                # 真实代理测失败：回退 TCP 延迟（CDN/Trojan 常见），避免整组全超时
+                                try:
+                                    host = str(n.get("address") or "")
+                                    port = int(n.get("port") or 0)
+                                    tcp_ms = tcp_ping(host, port, timeout=min(2.5, float(timeout) if timeout else 2.5)) if host and port else None
+                                except Exception:
+                                    tcp_ms = None
+                                if tcp_ms is not None and int(tcp_ms) >= 0:
+                                    self.nodes[gi]["latency"] = int(tcp_ms)
+                                    self.nodes[gi]["_latency_kind"] = "tcp"
+                                else:
+                                    self.nodes[gi]["latency"] = -1
                                 self.nodes[gi]["_latency_kind"] = "tcp_only_fail"
                                 real_fail += 1
                     if real_ok or real_fail:
@@ -10957,24 +10966,47 @@ class App(ctk.CTk):
                             pids.add(parts[-1])
         except Exception:
             pass
+        # 结束占用目标端口的进程（跳过 System/空闲 PID）
         for pid in pids:
+            try:
+                ipid = int(pid)
+            except Exception:
+                continue
+            if ipid <= 4:
+                continue
             name = ""
             try:
                 po = subprocess.check_output(
-                    ["tasklist", "/FI", "PID eq %s" % pid, "/FO", "CSV", "/NH"],
+                    ["tasklist", "/FI", "PID eq %s" % ipid, "/FO", "CSV", "/NH"],
                     creationflags=flags, text=True, errors="ignore",
                 )
                 name = (po or "").strip().strip('"').split('","')[0].strip('"').lower()
             except Exception:
                 name = ""
-            if name in allow_names:
-                try:
-                    subprocess.run(
-                        ["taskkill", "/F", "/PID", str(pid)],
-                        capture_output=True, creationflags=flags,
-                    )
-                except Exception:
-                    pass
+            # 不杀系统关键进程
+            if name in ("system", "svchost.exe", "lsass.exe", "services.exe", "csrss.exe"):
+                continue
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(ipid)],
+                    capture_output=True, creationflags=flags,
+                )
+            except Exception:
+                pass
+        # 再按映像名清一遍残留核心
+        for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe", "hysteria.exe"):
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/IM", im, "/T"],
+                    capture_output=True, creationflags=flags,
+                )
+            except Exception:
+                pass
+        try:
+            import time as _t
+            _t.sleep(0.35)
+        except Exception:
+            pass
         if any(self._port_is_busy(p) for p in ports):
             for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
                 try:
@@ -13363,7 +13395,14 @@ class App(ctk.CTk):
                 self._apply_listen_ports(prefer_sp, prefer_hp)
                 self._ports_temporarily_switched = False
                 if self._port_is_busy(prefer_sp) or self._port_is_busy(prefer_hp):
-                    self.log("警告：10808/10809 仍被占用，请关闭其它代理软件后重试")
+                    self.log("警告：10808/10809 仍被占用，尝试临时端口 20808/20809…")
+                    alt_sp, alt_hp = 20808, 20809
+                    if (not self._port_is_busy(alt_sp)) and (not self._port_is_busy(alt_hp)):
+                        self._apply_listen_ports(alt_sp, alt_hp)
+                        self._ports_temporarily_switched = True
+                        self.log("已临时使用 SOCKS %s / HTTP %s" % (alt_sp, alt_hp))
+                    else:
+                        self.log("临时端口也被占用，请关闭其它代理软件后重试")
         except Exception:
             pass
         try:
