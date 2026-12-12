@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.49"
+APP_VERSION = "0.29.50"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2005,6 +2005,10 @@ class App(ctk.CTk):
         self.mihomo_process = None
         self.hysteria_process = None
         self.is_running = False
+        try:
+            self.after(0, self._update_run_button_visual)
+        except Exception:
+            pass
         self.is_testing = False
         self.nodes: list[dict] = []
         self.current_node = None
@@ -2222,6 +2226,10 @@ class App(ctk.CTk):
         self.test_all_btn = _ico_btn(getattr(self, "_ico_test_all", None), "R", self.test_all_thread)
         self.start_btn = _ico_btn(getattr(self, "_ico_start", None), ">", self.start_proxy_thread)
         self.stop_btn = _ico_btn(getattr(self, "_ico_stop", None), "S", self.stop_proxy, stop=True)
+        try:
+            self.after(300, self._update_run_button_visual)
+        except Exception:
+            pass
         self.load_btn.grid(row=0, column=0, padx=_gap, pady=(0, _gap))
         self.sub_menu_btn.grid(row=0, column=1, padx=_gap, pady=(0, _gap))
         self.node_menu_btn.grid(row=0, column=2, padx=_gap, pady=(0, _gap))
@@ -3217,7 +3225,7 @@ class App(ctk.CTk):
     def on_tun_toggle(self):
         enabled = bool(self.tun_check.get()) if hasattr(self, "tun_check") else False
         if enabled and not self.is_admin():
-            self.log("启用 TUN 失败：请右键本软件 →「以管理员身份运行」后再打开 TUN")
+            self.log("启用 TUN 失败：必须「以管理员身份运行」。请退出后右键 Mobility.exe → 以管理员身份运行 → 再打开 TUN")
             try:
                 self.tun_check.deselect()
             except Exception:
@@ -5544,6 +5552,10 @@ class App(ctk.CTk):
                 did_stop = True
                 self.is_running = False
                 try:
+                    self.after(0, self._update_run_button_visual)
+                except Exception:
+                    pass
+                try:
                     self.after(0, lambda: self._update_start_btn_state(False))
                 except Exception:
                     pass
@@ -5594,6 +5606,10 @@ class App(ctk.CTk):
                 if getattr(self, "proxy_core", "").lower().startswith("sing") or getattr(self, "tun_enabled", False):
                     self.is_running = False
                     try:
+                        self.after(0, self._update_run_button_visual)
+                    except Exception:
+                        pass
+                    try:
                         self.after(0, lambda: self._update_start_btn_state(False))
                     except Exception:
                         pass
@@ -5643,6 +5659,10 @@ class App(ctk.CTk):
                 did_stop = True
                 if str(getattr(self, "proxy_core", "")).lower().startswith("mihomo"):
                     self.is_running = False
+                    try:
+                        self.after(0, self._update_run_button_visual)
+                    except Exception:
+                        pass
                     try:
                         self.after(0, lambda: self._update_start_btn_state(False))
                     except Exception:
@@ -8025,6 +8045,8 @@ class App(ctk.CTk):
             except Exception:
                 self.socks_port, self.http_port = 10808, 10809
                 self._user_ports_locked = False
+            if not getattr(self, "_user_ports_locked", False):
+                self.socks_port, self.http_port = 10808, 10809
             if getattr(self, "socks_entry", None) is not None:
                 self.socks_entry.delete(0, "end")
                 self.socks_entry.insert(0, str(self.socks_port))
@@ -12399,6 +12421,10 @@ class App(ctk.CTk):
                     self.log("切换节点（%s）：%s" % (reason or "自动切换", node.get("name") or ""))
                 self._kill_cores_keep_proxy()
                 self.is_running = False
+                try:
+                    self.after(0, self._update_run_button_visual)
+                except Exception:
+                    pass
                 # 自动切换时跳过探测，避免连环卡顿
                 prev_skip = getattr(self, "_skip_post_probe", False)
                 if quiet:
@@ -12851,6 +12877,62 @@ class App(ctk.CTk):
         except Exception:
             pass
 
+
+    def _update_run_button_visual(self):
+        """启动键：运行中绿色脉冲，停止时蓝色。"""
+        try:
+            running = bool(getattr(self, "is_running", False))
+            sb = getattr(self, "start_btn", None)
+            tb = getattr(self, "stop_btn", None)
+            if sb is not None:
+                if running:
+                    sb.configure(
+                        fg_color=("#16A34A", "#15803D"),
+                        hover_color=("#15803D", "#166534"),
+                        border_width=2,
+                        border_color=("#4ADE80", "#22C55E"),
+                    )
+                else:
+                    sb.configure(
+                        fg_color=("#3B82F6", "#2563EB"),
+                        hover_color=("#2563EB", "#1D4ED8"),
+                        border_width=0,
+                    )
+            if tb is not None:
+                try:
+                    tb.configure(
+                        fg_color=("#DC2626", "#B91C1C"),
+                        hover_color=("#B91C1C", "#991B1B"),
+                        border_width=(2 if running else 0),
+                        border_color=("#F87171", "#EF4444"),
+                    )
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        try:
+            if getattr(self, "is_running", False):
+                self.after(800, self._pulse_run_button)
+        except Exception:
+            pass
+
+    def _pulse_run_button(self):
+        if not getattr(self, "is_running", False):
+            return
+        try:
+            sb = getattr(self, "start_btn", None)
+            if sb is None:
+                return
+            phase = int(getattr(self, "_run_pulse_phase", 0))
+            self._run_pulse_phase = 1 - phase
+            if phase == 0:
+                sb.configure(fg_color=("#22C55E", "#16A34A"))
+            else:
+                sb.configure(fg_color=("#16A34A", "#15803D"))
+            self.after(900, self._pulse_run_button)
+        except Exception:
+            pass
+
     def start_proxy_thread(self):
         if self.is_running:
             self.log("代理已在运行中，请先停止；或回车确认新节点以自动切换")
@@ -12898,38 +12980,28 @@ class App(ctk.CTk):
                 pass
             _t.sleep(0.35)
             prefer_sp, prefer_hp = 10808, 10809
-            if (not self._port_is_busy(prefer_sp)) and (not self._port_is_busy(prefer_hp)):
-                if getattr(self, "_ports_temporarily_switched", False) or (self.get_ports() != (prefer_sp, prefer_hp)):
-                    self._apply_listen_ports(
-                        prefer_sp, prefer_hp,
-                        reason="已恢复默认端口 socks:%s http:%s" % (prefer_sp, prefer_hp)
-                        if getattr(self, "_ports_temporarily_switched", False) else "",
-                    )
-                self._ports_temporarily_switched = False
-            else:
-                for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
+            # 固定默认端口；用户可在输入框自行修改后点「应用端口」
+            if not getattr(self, "_user_ports_locked", False):
+                for _round in range(3):
+                    if (not self._port_is_busy(prefer_sp)) and (not self._port_is_busy(prefer_hp)):
+                        break
+                    for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
+                        try:
+                            subprocess.run(
+                                ["taskkill", "/F", "/IM", im, "/T"],
+                                capture_output=True, creationflags=flags, timeout=8,
+                            )
+                        except Exception:
+                            pass
                     try:
-                        subprocess.run(
-                            ["taskkill", "/F", "/IM", im, "/T"],
-                            capture_output=True, creationflags=flags, timeout=8,
-                        )
+                        self._free_core_ports()
                     except Exception:
                         pass
-                _t.sleep(0.6)
-                if (not self._port_is_busy(prefer_sp)) and (not self._port_is_busy(prefer_hp)):
-                    self._apply_listen_ports(prefer_sp, prefer_hp)
-                    self._ports_temporarily_switched = False
-                else:
-                    alt_sp, alt_hp = 20808, 20809
-                    for a, b in ((20808, 20809), (30808, 30809), (40808, 40809)):
-                        if (not self._port_is_busy(a)) and (not self._port_is_busy(b)):
-                            alt_sp, alt_hp = a, b
-                            break
-                    self._apply_listen_ports(
-                        alt_sp, alt_hp,
-                        reason="默认端口仍被占用，临时切换到 socks:%s http:%s（停止后会尝试恢复默认）" % (alt_sp, alt_hp),
-                    )
-                    self._ports_temporarily_switched = True
+                    _t.sleep(0.45)
+                self._apply_listen_ports(prefer_sp, prefer_hp)
+                self._ports_temporarily_switched = False
+                if self._port_is_busy(prefer_sp) or self._port_is_busy(prefer_hp):
+                    self.log("警告：10808/10809 仍被占用，请关闭其它代理软件后重试")
         except Exception:
             pass
         try:
@@ -13059,6 +13131,10 @@ class App(ctk.CTk):
                         self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
                         return
                     self.is_running = True
+                    try:
+                        self.after(0, self._update_run_button_visual)
+                    except Exception:
+                        pass
                     self._run_started_at = time.time()
                     try:
                         self.set_system_proxy(socks_port, http_port)
@@ -13136,6 +13212,10 @@ class App(ctk.CTk):
                 if self.apply_system_proxy_for_mode(http_port):
                     self.log(f"系统代理已设置 127.0.0.1:{http_port}")
                 self.is_running = True
+                try:
+                    self.after(0, self._update_run_button_visual)
+                except Exception:
+                    pass
                 try:
                     self.after(0, lambda: self._update_start_btn_state(True))
                 except Exception:
@@ -13244,6 +13324,10 @@ class App(ctk.CTk):
                     if self.apply_system_proxy_for_mode(http_port):
                         self.log("系统代理已设置 127.0.0.1:%s" % http_port)
                 self.is_running = True
+                try:
+                    self.after(0, self._update_run_button_visual)
+                except Exception:
+                    pass
                 try:
                     self.after(0, lambda: self._update_start_btn_state(True))
                 except Exception:
@@ -13454,6 +13538,10 @@ class App(ctk.CTk):
             if proxy_ok:
                 self.is_running = True
                 try:
+                    self.after(0, self._update_run_button_visual)
+                except Exception:
+                    pass
+                try:
                     self.after(0, lambda: self._update_start_btn_state(True))
                 except Exception:
                     pass
@@ -13565,6 +13653,10 @@ class App(ctk.CTk):
                     pass
         self.is_running = False
         try:
+            self.after(0, self._update_run_button_visual)
+        except Exception:
+            pass
+        try:
             self.after(0, lambda: self._update_start_btn_state(False))
         except Exception:
             pass
@@ -13615,6 +13707,10 @@ class App(ctk.CTk):
             except Exception:
                 pass
         self.log("代理已停止，系统代理已还原" if restore_sysproxy else "代理核心已停止（保持系统代理，热切换中）")
+        try:
+            self.after(0, self._update_run_button_visual)
+        except Exception:
+            pass
         try:
             self._tray_notify("Mobility", "代理已断开")
         except Exception:
