@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.57"
+APP_VERSION = "0.29.58"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2199,6 +2199,38 @@ class App(ctk.CTk):
         self.mode_combo.set(PROXY_MODE_DEFAULT)
         self.mode_combo.pack(side="left", padx=(2, 4))
 
+        ctk.CTkLabel(row2, text="主题", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(14, 2))
+        self.theme_combo = ctk.CTkComboBox(
+            row2, width=92, height=30, values=THEME_OPTIONS, state="readonly",
+            command=self.on_theme_change, font=("Microsoft YaHei UI", 12),
+        )
+        self.theme_combo.set("跟随系统")
+        self.theme_combo.pack(side="left", padx=2)
+
+        ctk.CTkLabel(row2, text="DNS", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(8, 2))
+        self.dns_combo = ctk.CTkComboBox(
+            row2, width=92, height=30, values=DNS_OPTIONS, state="readonly",
+            command=self.on_dns_change, font=("Microsoft YaHei UI", 12),
+        )
+        self.dns_combo.set("系统默认")
+        self.dns_combo.pack(side="left", padx=2)
+
+        ctk.CTkLabel(row2, text="日志", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(8, 2))
+        self.loglevel_combo = ctk.CTkComboBox(
+            row2, width=68, height=30, values=LOG_LEVELS, state="readonly",
+            command=self.on_loglevel_change, font=("Microsoft YaHei UI", 12),
+        )
+        self.loglevel_combo.set("警告")
+        self.loglevel_combo.pack(side="left", padx=2)
+
+        ctk.CTkLabel(row2, text="字体", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(8, 2))
+        self.font_combo = ctk.CTkComboBox(
+            row2, width=54, height=30, values=FONT_SIZE_OPTIONS, state="readonly",
+            command=self.on_font_size_change, font=("Microsoft YaHei UI", 12),
+        )
+        self.font_combo.set(str(getattr(self, "font_size", 13)))
+        self.font_combo.pack(side="left", padx=2)
+
         try:
             self._init_action_icons(20)
         except Exception:
@@ -2434,40 +2466,14 @@ class App(ctk.CTk):
         self.apply_port_btn = ctk.CTkButton(right, text="应用端口", height=28, command=self.apply_ports)
         self.apply_port_btn.pack(fill="x", padx=8, pady=(6, 4))
 
-        ctk.CTkLabel(right, text="主题", font=("Microsoft YaHei UI", 12)).pack(anchor="w", padx=8, pady=(8, 2))
-        self.theme_combo = ctk.CTkComboBox(right, height=28, values=THEME_OPTIONS, state="readonly", command=self.on_theme_change)
-        self.theme_combo.set("跟随系统")
-        self.theme_combo.pack(fill="x", padx=8)
-
-        # 订阅更新已移至分组栏右键菜单
+        # 主题/DNS/日志/字体已移至顶部并发行；保留自定义 DNS 输入框（默认不显示）
         self.refresh_interval_combo = None
         self.refresh_custom_entry = None
-
-        ctk.CTkLabel(right, text="DNS", font=("Microsoft YaHei UI", 12)).pack(anchor="w", padx=8, pady=(6, 2))
-        self.dns_combo = ctk.CTkComboBox(right, height=28, values=DNS_OPTIONS, state="readonly", command=self.on_dns_change)
-        self.dns_combo.set("系统默认")
-        self.dns_combo.pack(fill="x", padx=8)
         self.dns_entry = ctk.CTkEntry(right, height=28, placeholder_text="自定义 DNS，如 8.8.8.8,1.1.1.1")
         self.dns_entry.insert(0, "8.8.8.8,1.1.1.1")
-        # 默认隐藏，选择「自定义」时插到 DNS 下拉框下方
-
-        ctk.CTkLabel(right, text="日志级别", font=("Microsoft YaHei UI", 12)).pack(anchor="w", padx=8, pady=(4, 2))
-        self.loglevel_combo = ctk.CTkComboBox(right, height=28, values=LOG_LEVELS, state="readonly", command=self.on_loglevel_change)
-        self.loglevel_combo.set("警告")
-        self.loglevel_combo.pack(fill="x", padx=8)
-
-        # 核心类型改为二级对话框
         self.core_proto_combos = {}
-
-        # 域名分流已并入「路由设置」弹窗，避免与路由规则重复
         self.direct_entry = None
         self.proxy_entry = None
-
-        ctk.CTkLabel(right, text="字体大小", font=("Microsoft YaHei UI", 12)).pack(anchor="w", padx=8, pady=(8, 2))
-        self.font_combo = ctk.CTkComboBox(right, height=28, values=FONT_SIZE_OPTIONS,
-                                          state="readonly", command=self.on_font_size_change)
-        self.font_combo.set(str(getattr(self, "font_size", 13)))
-        self.font_combo.pack(fill="x", padx=8)
 
         # 右侧按钮区
         bh = 26
@@ -6145,15 +6151,27 @@ class App(ctk.CTk):
                 sp, hp = 10808, 10809
             self.status_inbound_label.configure(text="本地: socks:%s / http:%s" % (sp, hp))
             en = bool(getattr(self, "is_running", False))
-            tun_on = bool(getattr(self, "tun_enabled", False)) and en
+            tun_on = bool(getattr(self, "tun_enabled", False))
             try:
                 is_adm = bool(self.is_admin())
             except Exception:
                 is_adm = False
             owned = bool(getattr(self, "_proxy_owned", False))
-            parts = ["系统代理: 已设置" if (en and owned) else "系统代理: 未设置"]
-            if tun_on:
-                parts.append("TUN已开")
+            # 与顶部「运行中/未运行」保持同一语义
+            if en:
+                if tun_on:
+                    conn = "连接: 运行中(TUN)"
+                elif owned:
+                    conn = "连接: 运行中(系统代理)"
+                else:
+                    conn = "连接: 运行中"
+            else:
+                conn = "连接: 未运行"
+            parts = [conn]
+            if en and tun_on:
+                parts.append("TUN")
+            if en and owned:
+                parts.append("系统代理已设")
             parts.append("管理员" if is_adm else "普通用户")
             self.status_sysproxy_label.configure(text=" | ".join(parts))
             try:
@@ -10545,13 +10563,8 @@ class App(ctk.CTk):
 
 
     def apply_system_proxy_for_mode(self, port: int) -> bool:
-        # TUN 模式绝不写入系统代理，避免退出后干扰 v2rayN
-        if bool(getattr(self, "tun_enabled", False)):
-            try:
-                self.log("TUN 模式：跳过系统代理设置")
-            except Exception:
-                pass
-            return True  # 视为成功，不阻断 is_running
+        # TUN 同时设置系统代理，避免部分应用不走 TUN 导致「完全没网」
+        # 退出时严格还原备份，避免影响 v2rayN
         mode = getattr(self, "proxy_mode", "") or ""
         if "PAC" in mode:
             # 现代 Windows/浏览器常忽略 file:// PAC，导致网页全挂。
@@ -10973,14 +10986,8 @@ class App(ctk.CTk):
 
 
     def _apply_sysproxy_after_start(self, http_port: int):
-        """TUN 模式不写系统代理；仅系统代理模式才接管 IE/WinINET 代理。"""
+        """启动后设置系统代理（TUN 下也设置，保证浏览器可上网）。"""
         try:
-            if getattr(self, "tun_enabled", False):
-                try:
-                    self.log("TUN 模式：不设置系统代理，避免退出后影响其它代理软件")
-                except Exception:
-                    pass
-                return False
             return bool(self.set_system_proxy(True, port=int(http_port)))
         except Exception as e:
             try:
@@ -10988,6 +10995,47 @@ class App(ctk.CTk):
             except Exception:
                 pass
             return False
+
+
+    def _force_clear_our_proxy_if_stale(self):
+        """退出后若系统代理仍指向本软件 10808/10809，则还原备份或关闭，避免拖死 v2rayN。"""
+        try:
+            reg = self._read_proxy_reg()
+            v = (reg.get("ProxyServer") or "").lower().replace(" ", "")
+            ours = ("127.0.0.1:10808", "127.0.0.1:10809", "socks=127.0.0.1", "http=127.0.0.1:1080")
+            if not any(x in v for x in ours):
+                return
+            # 仍指向我们：优先还原备份
+            try:
+                self.restore_proxy_backup()
+            except Exception:
+                pass
+            reg2 = self._read_proxy_reg()
+            v2 = (reg2.get("ProxyServer") or "").lower().replace(" ", "")
+            if any(x in v2 for x in ("127.0.0.1:10808", "127.0.0.1:10809")):
+                key_path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+                k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_ALL_ACCESS)
+                try:
+                    winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, 0)
+                except Exception:
+                    pass
+                try:
+                    winreg.DeleteValue(k, "ProxyServer")
+                except Exception:
+                    try:
+                        winreg.SetValueEx(k, "ProxyServer", 0, winreg.REG_SZ, "")
+                    except Exception:
+                        pass
+                try:
+                    winreg.CloseKey(k)
+                except Exception:
+                    pass
+            try:
+                self._notify_proxy_change()
+            except Exception:
+                pass
+        except Exception:
+            pass
 
     def set_system_proxy(self, enable: bool, port: int = 10809, pac: bool = False):
         try:
@@ -13960,16 +14008,20 @@ class App(ctk.CTk):
                 continue
 
     def on_closing(self):
-        # 退出：有系统代理接管才还原；纯 TUN 只杀核心
+        # 退出：停止核心并尽量还原进入前的系统代理（兼容 v2rayN）
         try:
             if getattr(self, "is_running", False):
-                restore = bool(getattr(self, "_proxy_owned", False))
-                self.stop_proxy(restore_sysproxy=restore)
-            elif getattr(self, "_proxy_owned", False):
+                self.stop_proxy(restore_sysproxy=True)
+            else:
                 try:
                     self.set_system_proxy(False)
                 except Exception:
                     pass
+        except Exception:
+            pass
+        # 若注册表仍指向本软件端口，强制清掉
+        try:
+            self._force_clear_our_proxy_if_stale()
         except Exception:
             pass
         try:
