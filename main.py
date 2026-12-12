@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.37"
+APP_VERSION = "0.29.38"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2431,7 +2431,7 @@ class App(ctk.CTk):
 
         ctk.CTkLabel(right, text="日志级别", font=("Microsoft YaHei UI", 12)).pack(anchor="w", padx=8, pady=(4, 2))
         self.loglevel_combo = ctk.CTkComboBox(right, height=28, values=LOG_LEVELS, state="readonly", command=self.on_loglevel_change)
-        self.loglevel_combo.set("调试")
+        self.loglevel_combo.set("警告")
         self.loglevel_combo.pack(fill="x", padx=8)
 
         # 核心类型改为二级对话框
@@ -6266,7 +6266,8 @@ class App(ctk.CTk):
             self.refresh_label = "自定义"
             self.settings_refresh_hours = hours
             try:
-                self.refresh_interval_combo.set("自定义")
+                if getattr(self, "refresh_interval_combo", None) is not None:
+                    self.refresh_interval_combo.set("自定义")
             except Exception:
                 pass
             self.save_settings()
@@ -7804,8 +7805,11 @@ class App(ctk.CTk):
             rl = data.get("refresh_label") or "不自动更新"
             if rl in REFRESH_OPTIONS:
                 self.refresh_label = rl
-                if hasattr(self, "refresh_interval_combo"):
-                    self.refresh_interval_combo.set(rl)
+                if getattr(self, "refresh_interval_combo", None) is not None:
+                    try:
+                        self.refresh_interval_combo.set(rl)
+                    except Exception:
+                        pass
             self.start_minimized = bool(data.get("start_minimized", False))
             if hasattr(self, "minimized_check"):
                 if self.start_minimized:
@@ -7815,7 +7819,7 @@ class App(ctk.CTk):
             tl = data.get("theme_label") or "跟随系统"
             if tl in THEME_OPTIONS:
                 self.theme_label = tl
-                if hasattr(self, "theme_combo"):
+                if getattr(self, "theme_combo", None) is not None:
                     self.theme_combo.set(tl)
                 ctk.set_appearance_mode(THEME_MAP.get(tl, "System"))
             self.allow_lan = bool(data.get("allow_lan", False))
@@ -10067,6 +10071,15 @@ class App(ctk.CTk):
             config["stats"] = {}
             config["api"] = {"tag": "api", "services": ["StatsService"]}
             config["policy"] = {
+                "levels": {
+                    "0": {
+                        "handshake": 4,
+                        "connIdle": 300,
+                        "uplinkOnly": 2,
+                        "downlinkOnly": 5,
+                        "bufferSize": 10240,
+                    }
+                },
                 "system": {
                     "statsInboundUplink": True,
                     "statsInboundDownlink": True,
@@ -11542,7 +11555,7 @@ class App(ctk.CTk):
                 "fake-ip-range": "198.18.0.1/16",
                 "fake-ip-filter": ["*.lan", "localhost", "*.local", "geosite:cn", "geosite:private"],
                 "default-nameserver": ["223.5.5.5", "119.29.29.29"],
-                "nameserver": ["https://dns.alidns.com/dns-query", "https://1.1.1.1/dns-query"],
+                "nameserver": ["223.5.5.5", "1.1.1.1", "https://dns.alidns.com/dns-query"],
                 "proxy-server-nameserver": ["223.5.5.5", "119.29.29.29"],
                 "nameserver-policy": {
                     "geosite:cn": ["223.5.5.5", "119.29.29.29"],
