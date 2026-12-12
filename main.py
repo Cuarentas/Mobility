@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.38"
+APP_VERSION = "0.29.39"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2031,10 +2031,10 @@ class App(ctk.CTk):
         self.live_stats_enabled = False  # 实时网速/内存，默认关闭
         self.tray_show_speed = False  # 托盘标题显示上传下载
         self.font_size = 13
-        self.hotkey_toggle = "ctrl+shift+m"
-        self.hotkey_proxy = "ctrl+shift+p"
-        self.hotkey_clear_proxy = ""
-        self.hotkey_set_proxy = ""
+        self.hotkey_toggle = "alt+n"
+        self.hotkey_proxy = "alt+p"
+        self.hotkey_clear_proxy = "alt+x"
+        self.hotkey_set_proxy = "alt+s"
         self.proxy_mode = PROXY_MODE_DEFAULT
         self.close_to_tray = True
         self.auto_start = False
@@ -4896,79 +4896,142 @@ class App(ctk.CTk):
             self.log("导出失败：%s" % e)
 
     def open_hotkey_dialog(self):
-        """二级对话框设置全局热键。"""
+        """全局热键设置（对标 v2rayN：按键捕获）。"""
         win = ctk.CTkToplevel(self)
         win.title("全局热键设置")
-        win.geometry("440x340")
+        win.geometry("460x380")
         win.transient(self)
         try:
             win.grab_set()
         except Exception:
             pass
+        try:
+            ico = self.icons_dir / "mobility.ico"
+            if ico.exists():
+                win.iconbitmap(str(ico))
+        except Exception:
+            pass
 
         ctk.CTkLabel(win, text="全局热键设置", font=("Microsoft YaHei UI", 16, "bold")).pack(
-            anchor="w", padx=20, pady=(16, 12)
+            anchor="w", padx=20, pady=(16, 8)
         )
         form = ctk.CTkFrame(win, fg_color="transparent")
         form.pack(fill="x", padx=20)
 
-        def row(label, default):
+        def _fmt_key(e):
+            parts = []
+            try:
+                if e.state & 0x4:
+                    parts.append("ctrl")
+                if e.state & 0x20000 or e.state & 0x8:
+                    parts.append("alt")
+                if e.state & 0x1:
+                    parts.append("shift")
+            except Exception:
+                pass
+            ks = (e.keysym or "").lower()
+            if ks in (
+                "control_l", "control_r", "alt_l", "alt_r",
+                "shift_l", "shift_r", "super_l", "super_r", "win_l", "win_r",
+            ):
+                return None
+            if len(ks) == 1 and ks.isalnum():
+                parts.append(ks)
+            elif ks.startswith("f") and ks[1:].isdigit():
+                parts.append(ks)
+            else:
+                mapping = {"return": "enter", "escape": "esc", "space": "space"}
+                parts.append(mapping.get(ks, ks))
+            if not parts:
+                return None
+            return "+".join(parts)
+
+        def capture_row(label, default):
             fr = ctk.CTkFrame(form, fg_color="transparent")
             fr.pack(fill="x", pady=6)
-            ctk.CTkLabel(fr, text=label, width=120, anchor="w", font=("Microsoft YaHei UI", 12)).pack(side="left")
+            ctk.CTkLabel(
+                fr, text=label, width=130, anchor="w", font=("Microsoft YaHei UI", 12)
+            ).pack(side="left")
             ent = ctk.CTkEntry(fr, height=32)
             ent.insert(0, default or "")
             ent.pack(side="left", fill="x", expand=True, padx=(8, 0))
+
+            def on_press(event, entry=ent):
+                combo = _fmt_key(event)
+                if not combo:
+                    return "break"
+                entry.delete(0, "end")
+                entry.insert(0, combo)
+                return "break"
+
+            def on_focus_in(event, entry=ent):
+                try:
+                    entry.delete(0, "end")
+                    entry.insert(0, "请按下热键…")
+                except Exception:
+                    pass
+
+            ent.bind("<KeyPress>", on_press)
+            ent.bind("<FocusIn>", on_focus_in)
             return ent
 
-        e_toggle = row("显示主界面", getattr(self, "hotkey_toggle", "ctrl+shift+m"))
-        e_proxy = row("启停代理", getattr(self, "hotkey_proxy", "ctrl+shift+p"))
-        e_clear = row("清除系统代理", getattr(self, "hotkey_clear_proxy", ""))
-        e_set = row("配置系统代理", getattr(self, "hotkey_set_proxy", ""))
+        e_toggle = capture_row("显示主界面", getattr(self, "hotkey_toggle", "alt+n") or "alt+n")
+        e_proxy = capture_row("启停代理", getattr(self, "hotkey_proxy", "alt+p") or "alt+p")
+        e_clear = capture_row("清除系统代理", getattr(self, "hotkey_clear_proxy", "alt+x") or "alt+x")
+        e_set = capture_row("自动配置系统代理", getattr(self, "hotkey_set_proxy", "alt+s") or "alt+s")
 
         ctk.CTkLabel(
             win,
-            text="格式示例：ctrl+shift+m、alt+n\n留空表示不注册；确定后立即生效",
+            text="直接按键盘进行设置（点击输入框后按下组合键）\n留空表示不注册；确定后立即生效",
             font=("Microsoft YaHei UI", 11),
             text_color=("gray40", "gray60"),
             justify="left",
-        ).pack(anchor="w", padx=20, pady=(10, 4))
+        ).pack(anchor="w", padx=20, pady=(12, 4))
 
-        btn_row = ctk.CTkFrame(win, fg_color="transparent")
-        btn_row.pack(side="bottom", fill="x", padx=20, pady=16)
+        btns = ctk.CTkFrame(win, fg_color="transparent")
+        btns.pack(fill="x", padx=20, pady=(16, 16))
 
-        def do_reset():
-            for e, v in ((e_toggle, "ctrl+shift+m"), (e_proxy, "ctrl+shift+p"), (e_clear, ""), (e_set, "")):
-                e.delete(0, "end")
-                e.insert(0, v)
+        def _clean(v):
+            v = (v or "").strip().lower()
+            if not v or v.startswith("请按下"):
+                return ""
+            return v
 
-        def do_ok():
-            self.hotkey_toggle = (e_toggle.get() or "").strip().lower()
-            self.hotkey_proxy = (e_proxy.get() or "").strip().lower()
-            self.hotkey_clear_proxy = (e_clear.get() or "").strip().lower()
-            self.hotkey_set_proxy = (e_set.get() or "").strip().lower()
+        def on_ok():
+            self.hotkey_toggle = _clean(e_toggle.get())
+            self.hotkey_proxy = _clean(e_proxy.get())
+            self.hotkey_clear_proxy = _clean(e_clear.get())
+            self.hotkey_set_proxy = _clean(e_set.get())
             self.save_settings()
-            self.start_hotkey_listener()
-            self.log(
-                f"热键已应用：显示={self.hotkey_toggle or '无'}，启停={self.hotkey_proxy or '无'}，"
-                f"清代理={self.hotkey_clear_proxy or '无'}，设代理={self.hotkey_set_proxy or '无'}"
-            )
             try:
-                win.grab_release()
+                self.apply_hotkeys()
+            except Exception:
+                try:
+                    self.start_hotkey_listener()
+                except Exception:
+                    pass
+            self.log("热键已更新")
+            try:
+                win.destroy()
             except Exception:
                 pass
-            win.destroy()
 
-        def do_cancel():
-            try:
-                win.grab_release()
-            except Exception:
-                pass
-            win.destroy()
+        def on_reset():
+            for ent, val in (
+                (e_toggle, "alt+n"),
+                (e_proxy, "alt+p"),
+                (e_clear, "alt+x"),
+                (e_set, "alt+s"),
+            ):
+                try:
+                    ent.delete(0, "end")
+                    ent.insert(0, val)
+                except Exception:
+                    pass
 
-        ctk.CTkButton(btn_row, text="重置", width=90, command=do_reset).pack(side="left")
-        ctk.CTkButton(btn_row, text="取消", width=90, command=do_cancel).pack(side="right", padx=(8, 0))
-        ctk.CTkButton(btn_row, text="确定", width=90, fg_color="#2563EB", command=do_ok).pack(side="right")
+        ctk.CTkButton(btns, text="重置", width=80, command=on_reset).pack(side="left")
+        ctk.CTkButton(btns, text="取消", width=80, command=win.destroy).pack(side="right", padx=(8, 0))
+        ctk.CTkButton(btns, text="确定", width=80, command=on_ok).pack(side="right")
 
     def apply_hotkeys(self):
         self.save_settings()
@@ -11546,8 +11609,20 @@ class App(ctk.CTk):
             "tcp-concurrent": True,
             "profile": {"store-selected": True, "store-fake-ip": True},
             "find-process-mode": "off",
+            "keep-alive-interval": 30,
             "geodata-mode": True,
             "geo-auto-update": False,
+            "sniffer": {
+                "enable": True,
+                "force-dns-mapping": True,
+                "parse-pure-ip": True,
+                "override-destination": True,
+                "sniff": {
+                    "HTTP": {"ports": [80, 443]},
+                    "TLS": {"ports": [443, 8443]},
+                    "QUIC": {"ports": [443, 8443]},
+                },
+            },
             "dns": {
                 "enable": True,
                 "ipv6": False,
