@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.50"
+APP_VERSION = "0.29.51"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -7428,17 +7428,20 @@ class App(ctk.CTk):
             pass
 
     def get_ports(self):
-        try:
-            sp_s = self._safe_widget_get("socks_entry", None)
-            hp_s = self._safe_widget_get("http_entry", None)
-            if sp_s is not None and hp_s is not None:
-                sp = int(str(sp_s).strip())
-                hp = int(str(hp_s).strip())
-                if 1 <= sp <= 65535 and 1 <= hp <= 65535 and sp != hp:
-                    return sp, hp
-        except Exception:
-            pass
-        return int(getattr(self, "socks_port", 10808) or 10808), int(getattr(self, "http_port", 10809) or 10809)
+        """优先用户手动填写；否则固定 10808/10809。"""
+        if getattr(self, "_user_ports_locked", False):
+            try:
+                sp_s = self._safe_widget_get("socks_entry", None)
+                hp_s = self._safe_widget_get("http_entry", None)
+                if sp_s is not None and str(sp_s).strip() and hp_s is not None and str(hp_s).strip():
+                    sp = int(str(sp_s).strip())
+                    hp = int(str(hp_s).strip())
+                    if 1 <= sp <= 65535 and 1 <= hp <= 65535 and sp != hp:
+                        return sp, hp
+            except Exception:
+                pass
+        self.socks_port, self.http_port = 10808, 10809
+        return 10808, 10809
 
     def set_auto_start(self, enable: bool) -> bool:
         """写入/删除当前用户开机启动项"""
@@ -12879,7 +12882,7 @@ class App(ctk.CTk):
 
 
     def _update_run_button_visual(self):
-        """启动键：运行中绿色脉冲，停止时蓝色。"""
+        """运行中：启动键常亮绿色+边框；停止：蓝色。无定时闪烁，几乎不占资源。"""
         try:
             running = bool(getattr(self, "is_running", False))
             sb = getattr(self, "start_btn", None)
@@ -12887,51 +12890,43 @@ class App(ctk.CTk):
             if sb is not None:
                 if running:
                     sb.configure(
-                        fg_color=("#16A34A", "#15803D"),
-                        hover_color=("#15803D", "#166534"),
-                        border_width=2,
-                        border_color=("#4ADE80", "#22C55E"),
+                        fg_color=("#22C55E", "#16A34A"),
+                        hover_color=("#16A34A", "#15803D"),
+                        border_width=3,
+                        border_color=("#86EFAC", "#4ADE80"),
                     )
                 else:
                     sb.configure(
                         fg_color=("#3B82F6", "#2563EB"),
                         hover_color=("#2563EB", "#1D4ED8"),
                         border_width=0,
+                        border_color=("#3B82F6", "#2563EB"),
                     )
             if tb is not None:
-                try:
+                if running:
                     tb.configure(
-                        fg_color=("#DC2626", "#B91C1C"),
-                        hover_color=("#B91C1C", "#991B1B"),
-                        border_width=(2 if running else 0),
-                        border_color=("#F87171", "#EF4444"),
+                        fg_color=("#EF4444", "#DC2626"),
+                        hover_color=("#DC2626", "#B91C1C"),
+                        border_width=2,
+                        border_color=("#FCA5A5", "#F87171"),
                     )
-                except Exception:
-                    pass
-        except Exception:
-            pass
-        try:
-            if getattr(self, "is_running", False):
-                self.after(800, self._pulse_run_button)
+                else:
+                    tb.configure(
+                        fg_color=("#9CA3AF", "#6B7280"),
+                        hover_color=("#6B7280", "#4B5563"),
+                        border_width=0,
+                    )
+            try:
+                self.title("Mobility  ● 运行中" if running else "Mobility")
+            except Exception:
+                pass
         except Exception:
             pass
 
+
     def _pulse_run_button(self):
-        if not getattr(self, "is_running", False):
-            return
-        try:
-            sb = getattr(self, "start_btn", None)
-            if sb is None:
-                return
-            phase = int(getattr(self, "_run_pulse_phase", 0))
-            self._run_pulse_phase = 1 - phase
-            if phase == 0:
-                sb.configure(fg_color=("#22C55E", "#16A34A"))
-            else:
-                sb.configure(fg_color=("#16A34A", "#15803D"))
-            self.after(900, self._pulse_run_button)
-        except Exception:
-            pass
+        return
+
 
     def start_proxy_thread(self):
         if self.is_running:
@@ -13794,6 +13789,24 @@ class App(ctk.CTk):
                 continue
 
     def on_closing(self):
+        # 退出前释放 10808/10809，让其它软件可再占用
+        try:
+            self.stop_proxy(restore_sysproxy=True)
+        except Exception:
+            pass
+        try:
+            self._free_core_ports()
+        except Exception:
+            pass
+        try:
+            flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+            for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
+                try:
+                    subprocess.run(["taskkill", "/F", "/IM", im, "/T"], capture_output=True, creationflags=flags, timeout=5)
+                except Exception:
+                    pass
+        except Exception:
+            pass
         # 已在托盘/最小化时再次关闭 = 真正退出（解决任务栏「关闭窗口」关不掉）
         try:
             st = str(self.state())
