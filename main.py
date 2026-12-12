@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.56"
+APP_VERSION = "0.29.57"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -3272,17 +3272,23 @@ class App(ctk.CTk):
             self._manual_node_lock = True
             self.save_settings()
             self.log("TUN 已开启" + ("（管理员模式）" if self.is_admin() else ""))
-            self.log("正在按当前节点自动连接…")
-            # 无论是否已在运行，都先干净停止再以 TUN 配置启动，避免半开状态
+            self.log("正在按当前节点以 TUN 启动…")
             try:
                 if self.is_running:
-                    self.stop_proxy()
+                    self.stop_proxy(restore_sysproxy=False)
             except Exception:
                 pass
-            self.after(600, self.start_proxy_thread)
+            try:
+                self._halt_actions = False
+                self._starting = False
+                self._restarting = False
+                self._block_autostart_once = False
+            except Exception:
+                pass
+            self.after(500, lambda: self.start_proxy_thread(from_user=True))
             return
 
-        # 关闭 TUN
+        # 关闭 TUN：只停止，不自动再开
         self.tun_enabled = False
         self.save_settings()
         self.log("TUN 模式：关闭")
@@ -3291,13 +3297,16 @@ class App(ctk.CTk):
         except Exception:
             pass
         if self.is_running:
-            self.log("已关闭 TUN，停止当前连接")
+            self.log("已关闭 TUN，停止当前连接（不会自动重开代理）")
             try:
-                self.stop_proxy()
+                self.stop_proxy(restore_sysproxy=bool(getattr(self, "_proxy_owned", False)))
             except Exception:
                 pass
         try:
+            self._halt_actions = False
             self.start_btn.configure(state="normal")
+            self.after(0, self._update_run_button_visual)
+            self.after(0, self.refresh_status_bar)
         except Exception:
             pass
 
@@ -8282,9 +8291,27 @@ class App(ctk.CTk):
     def on_lan_option(self):
         self.allow_lan = bool(self.lan_check.get())
         self.save_settings()
-        self.log(f"允许局域网连接：{'开启' if self.allow_lan else '关闭'}（需重启代理生效）")
+        self.log(f"允许局域网连接：{'开启' if self.allow_lan else '关闭'}")
         if self.allow_lan:
-            self.log("局域网设备可使用本机 IP + 本地端口作为代理")
+            self.log("局域网设备可使用 本机IP:10808(SOCKS)/10809(HTTP)；不通时请放行防火墙")
+        if getattr(self, "is_running", False):
+            self.log("正在按新局域网设置重启代理…")
+            try:
+                self._halt_actions = False
+                self._block_autostart_once = False
+            except Exception:
+                pass
+            def _re():
+                try:
+                    self.stop_proxy(restore_sysproxy=False)
+                except Exception:
+                    pass
+                try:
+                    self._halt_actions = False
+                except Exception:
+                    pass
+                self.start_proxy_thread(from_user=True)
+            self.after(400, _re)
 
     def _all_group_names(self):
         names = set()
@@ -11998,16 +12025,34 @@ class App(ctk.CTk):
         return path_json
 
     def stop_mihomo(self):
+        try:
+            import urllib.request
+            req = urllib.request.Request(
+                "http://127.0.0.1:9090/shutdown",
+                data=b"",
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            urllib.request.urlopen(req, timeout=1.5)
+            import time as _t
+            _t.sleep(0.45)
+        except Exception:
+            pass
         if getattr(self, "mihomo_process", None):
             try:
                 self.mihomo_process.terminate()
                 try:
-                    self.mihomo_process.wait(timeout=2)
+                    self.mihomo_process.wait(timeout=3)
                 except Exception:
                     self.mihomo_process.kill()
             except Exception:
                 pass
             self.mihomo_process = None
+        try:
+            import time as _t
+            _t.sleep(0.35)
+        except Exception:
+            pass
 
     def create_singbox_full_config(self, node: dict, socks_port: int, http_port: int, enable_tun: bool) -> Path:
         """sing-box 完整配置：mixed 入站 + 可选 TUN + 节点出站。"""
@@ -12793,10 +12838,7 @@ class App(ctk.CTk):
                 else:
                     err = str(last_err)[:140] if last_err else "unknown"
                     if getattr(self, "tun_enabled", False):
-                        # TUN 下 HTTP 探测易误报（实际浏览器可能已通），仅调试级提示
-                        self.after(0, lambda e=err: self.log(
-                            "提示：连通探测 %s（TUN 下仅供参考，以实际网页为准）" % e
-                        ))
+                        pass
                     elif getattr(self, "_manual_node_lock", False):
                         self.after(0, lambda e=err: self.log(
                             "警告：连通探测未通过：%s（已手动选节点，不自动切换）" % e
