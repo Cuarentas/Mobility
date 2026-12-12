@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.55"
+APP_VERSION = "0.29.56"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -5284,15 +5284,33 @@ class App(ctk.CTk):
             return
         try:
             if getattr(sys, "frozen", False):
-                exe = sys.executable
+                exe = str(sys.executable)
                 params = ""
             else:
-                exe = sys.executable
-                params = f'"{Path(__file__).resolve()}"'
-            ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, None, 1)
-            self.log("已请求管理员权限，请在 UAC 确认")
+                exe = str(sys.executable)
+                script = str(Path(__file__).resolve())
+                params = '"%s"' % script
+            # ShellExecuteW 返回值 > 32 表示成功发起
+            ret = int(ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, None, 1) or 0)
+            if ret <= 32:
+                self.log("请求管理员失败（可能取消了 UAC），错误码：%s" % ret)
+                return
+            self.log("已发起管理员启动，请在 UAC 点「是」。当前窗口将关闭…")
             self.close_to_tray = False
-            self.on_closing()
+            # 轻量退出，避免长时间 stop 阻塞导致用户以为没反应
+            try:
+                if getattr(self, "is_running", False):
+                    self.stop_proxy(restore_sysproxy=True)
+            except Exception:
+                pass
+            try:
+                self.destroy()
+            except Exception:
+                pass
+            try:
+                sys.exit(0)
+            except Exception:
+                pass
         except Exception as e:
             self.log(f"请求管理员失败：{e}")
 
@@ -7727,7 +7745,7 @@ class App(ctk.CTk):
             pass
 
     def tray_start(self, icon=None, item=None):
-        self.after(0, self.start_proxy_thread)
+        self.after(0, lambda: self.start_proxy_thread(from_user=True))
 
     def tray_stop(self, icon=None, item=None):
         self.after(0, self.stop_proxy)
@@ -10074,6 +10092,8 @@ class App(ctk.CTk):
                 pass
             self.log("TUN 已开启：测速完成，保持当前节点（请手动点选切换）")
             return
+        # 测速选节点：仅选中，绝不自动启动代理
+        self._block_autostart_once = True
         self.current_node = best
         try:
             self._manual_node_lock = False
@@ -10498,6 +10518,13 @@ class App(ctk.CTk):
 
 
     def apply_system_proxy_for_mode(self, port: int) -> bool:
+        # TUN 模式绝不写入系统代理，避免退出后干扰 v2rayN
+        if bool(getattr(self, "tun_enabled", False)):
+            try:
+                self.log("TUN 模式：跳过系统代理设置")
+            except Exception:
+                pass
+            return True  # 视为成功，不阻断 is_running
         mode = getattr(self, "proxy_mode", "") or ""
         if "PAC" in mode:
             # 现代 Windows/浏览器常忽略 file:// PAC，导致网页全挂。
@@ -11953,14 +11980,15 @@ class App(ctk.CTk):
         if enable_tun:
             cfg["tun"] = {
                 "enable": True,
-                "stack": "mixed",
+                "stack": "system",
                 "auto-route": True,
                 "auto-detect-interface": True,
                 "strict-route": False,
-                "mtu": 1500,
+                "mtu": 1400,
                 "udp-timeout": 300,
                 "dns-hijack": ["any:53"],
                 "endpoint-independent-nat": True,
+                "auto-redirect": False,
             }
             cfg["dns"]["listen"] = "127.0.0.1:1053"
         # Mihomo 支持 JSON
@@ -12486,6 +12514,16 @@ class App(ctk.CTk):
             except Exception:
                 pass
             was_running = bool(getattr(self, "is_running", False))
+            # TUN 下频繁换节点会导致路由未就绪而长时间断网：串行 + 冷却
+            if was_running and bool(getattr(self, "tun_enabled", False)):
+                import time as _tnow
+                last = float(getattr(self, "_last_tun_switch_ts", 0) or 0)
+                now = _tnow.time()
+                if now - last < 2.5:
+                    if not quiet:
+                        self.log("TUN 切换过快，请稍候再换节点…")
+                    return False
+                self._last_tun_switch_ts = now
             if was_running and keep_proxy:
                 if not quiet:
                     self.log("切换节点（%s）：%s" % (reason or "手动", node.get("name") or ""))
@@ -13002,7 +13040,16 @@ class App(ctk.CTk):
         return
 
 
-    def start_proxy_thread(self):
+    def start_proxy_thread(self, from_user: bool = False):
+        # 测速后自动优选节点会误触发自动启动：仅拦截非用户发起的启动
+        if (not from_user) and getattr(self, "_block_autostart_once", False):
+            self._block_autostart_once = False
+            return
+        if from_user:
+            try:
+                self._block_autostart_once = False
+            except Exception:
+                pass
         if self.is_running:
             self.log("代理已在运行中，请先停止；或回车确认新节点以自动切换")
             return
@@ -13871,10 +13918,16 @@ class App(ctk.CTk):
                 continue
 
     def on_closing(self):
-        # 退出前快速释放端口（避免长时间卡顿）
+        # 退出：有系统代理接管才还原；纯 TUN 只杀核心
         try:
             if getattr(self, "is_running", False):
-                self.stop_proxy(restore_sysproxy=True)
+                restore = bool(getattr(self, "_proxy_owned", False))
+                self.stop_proxy(restore_sysproxy=restore)
+            elif getattr(self, "_proxy_owned", False):
+                try:
+                    self.set_system_proxy(False)
+                except Exception:
+                    pass
         except Exception:
             pass
         try:
