@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.43"
+APP_VERSION = "0.29.44"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -10269,13 +10269,16 @@ class App(ctk.CTk):
                     "statsOutboundDownlink": True,
                 }
             }
-            config["inbounds"] = list(config.get("inbounds") or []) + [{
-                "tag": "api",
-                "listen": "127.0.0.1",
-                "port": api_port,
-                "protocol": "dokodemo-door",
-                "settings": {"address": "127.0.0.1"},
-            }]
+            ibs = list(config.get("inbounds") or [])
+            if not any(isinstance(x, dict) and x.get("tag") == "api" for x in ibs):
+                ibs.append({
+                    "tag": "api",
+                    "listen": "127.0.0.1",
+                    "port": api_port,
+                    "protocol": "dokodemo-door",
+                    "settings": {"address": "127.0.0.1"},
+                })
+            config["inbounds"] = ibs
             rules = list((config.get("routing") or {}).get("rules") or [])
             rules.insert(0, {"type": "field", "inboundTag": ["api"], "outboundTag": "api"})
             config.setdefault("routing", {})["rules"] = rules
@@ -10330,46 +10333,6 @@ class App(ctk.CTk):
             }
 
 
-
-        # Stats API 常驻（占用很小）；界面是否轮询由「实时统计」开关控制
-        try:
-            _sp, _hp = self.get_ports()
-            api_port = int(_hp) + 976
-            if api_port > 60000:
-                api_port = 10085
-            self.api_port = api_port
-        except Exception:
-            api_port = int(getattr(self, "api_port", 10085))
-        config["stats"] = {}
-        config["api"] = {"tag": "api", "services": ["StatsService", "HandlerService"]}
-        config["policy"] = {
-            "levels": {
-                "0": {
-                    "statsUserUplink": True,
-                    "statsUserDownlink": True,
-                }
-            },
-            "system": {
-                "statsOutboundUplink": True,
-                "statsOutboundDownlink": True,
-                "statsInboundUplink": True,
-                "statsInboundDownlink": True,
-            }
-        }
-        config["inbounds"].append({
-            "tag": "api",
-            "listen": "127.0.0.1",
-            "port": api_port,
-            "protocol": "dokodemo-door",
-            "settings": {"address": "127.0.0.1"},
-        })
-        rules = config.get("routing", {}).get("rules") or []
-        rules.insert(0, {"inboundTag": ["api"], "outboundTag": "api", "type": "field"})
-        config.setdefault("routing", {})["rules"] = rules
-        outs = config.get("outbounds") or []
-        if not any((o or {}).get("tag") == "api" for o in outs if isinstance(o, dict)):
-            outs.append({"tag": "api", "protocol": "freedom"})
-            config["outbounds"] = outs
 
         config_path = self.core_dir / "config.json"
         with open(config_path, "w", encoding="utf-8") as f:
@@ -12835,6 +12798,21 @@ class App(ctk.CTk):
         # 清理残留核心与端口占用（解决挂起/端口被占用无法启动）
         try:
             self.kill_stale_core_processes()
+        except Exception:
+            pass
+        try:
+            # 启动前若 SOCKS 仍被占用，强制结束残留核心
+            sp, hp = self.get_ports()
+            if self._port_is_busy(int(sp)) or self._port_is_busy(int(hp)):
+                self.log("检测到本地端口仍被占用，正在强制清理核心进程…")
+                flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+                for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
+                    try:
+                        subprocess.run(["taskkill", "/F", "/IM", im], capture_output=True, creationflags=flags)
+                    except Exception:
+                        pass
+                import time as _t
+                _t.sleep(0.6)
         except Exception:
             pass
         try:
