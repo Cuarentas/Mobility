@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.47"
+APP_VERSION = "0.29.48"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2355,10 +2355,10 @@ class App(ctk.CTk):
         # 兼容旧代码：隐藏 combo
         self.node_combo = None
 
-        right_wrap = ctk.CTkFrame(mid, width=250)
+        right_wrap = ctk.CTkFrame(mid, width=300)
         right_wrap.pack(side="right", fill="y")
         right_wrap.pack_propagate(False)
-        right = ctk.CTkScrollableFrame(right_wrap, width=230)
+        right = ctk.CTkScrollableFrame(right_wrap, width=280)
         right.pack(fill="both", expand=True)
         ctk.CTkLabel(right, text="⚙ 设置", font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w", padx=8, pady=(6, 6))
 
@@ -11818,7 +11818,8 @@ class App(ctk.CTk):
                 "override-destination": False,
                 "sniff": {
                     "TLS": {"ports": [443, 8443]},
-                    "HTTP": {"ports": [80]},
+                    "HTTP": {"ports": [80, 443]},
+                    "QUIC": {"ports": [443, 8443]},
                 },
             },
             "dns": {
@@ -12206,6 +12207,25 @@ class App(ctk.CTk):
                     pass
             try:
                 self._halt_actions = False
+            except Exception:
+                pass
+            # 热切换也清理端口，并尽量回到默认 10808/10809
+            try:
+                flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+                for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
+                    try:
+                        subprocess.run(
+                            ["taskkill", "/F", "/IM", im, "/T"],
+                            capture_output=True, creationflags=flags, timeout=6,
+                        )
+                    except Exception:
+                        pass
+                import time as _t
+                _t.sleep(0.4)
+                self._free_core_ports()
+                _t.sleep(0.25)
+                if (not self._port_is_busy(10808)) and (not self._port_is_busy(10809)):
+                    self._restore_default_ports()
             except Exception:
                 pass
             # 短等待释放端口，避免 bind 失败
