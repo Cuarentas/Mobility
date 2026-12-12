@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.58"
+APP_VERSION = "0.29.59"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2469,8 +2469,11 @@ class App(ctk.CTk):
         # 主题/DNS/日志/字体已移至顶部并发行；保留自定义 DNS 输入框（默认不显示）
         self.refresh_interval_combo = None
         self.refresh_custom_entry = None
-        self.dns_entry = ctk.CTkEntry(right, height=28, placeholder_text="自定义 DNS，如 8.8.8.8,1.1.1.1")
-        self.dns_entry.insert(0, "8.8.8.8,1.1.1.1")
+        self.dns_entry = ctk.CTkEntry(self, height=28, placeholder_text="自定义 DNS")
+        try:
+            self.dns_entry.insert(0, getattr(self, "custom_dns", None) or "8.8.8.8,1.1.1.1")
+        except Exception:
+            self.dns_entry.insert(0, "8.8.8.8,1.1.1.1")
         self.core_proto_combos = {}
         self.direct_entry = None
         self.proxy_entry = None
@@ -6655,21 +6658,30 @@ class App(ctk.CTk):
             detail = str(e)[:80]
         # 若代理在跑，再经本地端口做一次轻量探测
         if getattr(self, "is_running", False):
+            local_ok = False
             try:
                 import socket as _s
-                sp = int(getattr(self, "socks_port", None) or 10808)
-                ss = _s.create_connection(("127.0.0.1", sp), timeout=2.0)
-                ss.close()
-                if ok:
-                    detail = detail + " / 本地端口OK"
-                else:
-                    detail = "本地端口OK"
-                    ok = True
+                for _p in (
+                    int(getattr(self, "socks_port", None) or 10808),
+                    int(getattr(self, "http_port", None) or 10809),
+                ):
+                    try:
+                        ss = _s.create_connection(("127.0.0.1", int(_p)), timeout=1.2)
+                        ss.close()
+                        local_ok = True
+                        break
+                    except Exception:
+                        continue
             except Exception:
-                if ok:
-                    detail = detail + " / 本地端口异常"
+                local_ok = False
+            if local_ok:
+                detail = (detail + " / 本地端口OK") if ok else "本地端口OK"
+                ok = True
+            else:
+                if bool(getattr(self, "tun_enabled", False)) or bool(getattr(self, "_restarting", False)):
+                    pass
                 else:
-                    detail = "本地端口异常"
+                    detail = (detail + " / 本地端口异常") if ok else "本地端口异常"
         msg = "健康巡检：%s → %s（%s）" % (name, "正常" if ok else "异常", detail)
         try:
             self.after(0, lambda m=msg: self.log(m))
@@ -9672,21 +9684,78 @@ class App(ctk.CTk):
             self.dns_entry.pack_forget()
         except Exception:
             pass
-        try:
-            if self.dns_mode == "自定义":
-                # 紧跟在 DNS 下拉框后面，避免跑到面板底部
-                self.dns_entry.pack(fill="x", padx=8, pady=2, after=self.dns_combo)
-                self.dns_entry.configure(state="normal")
-            else:
-                self.dns_entry.configure(state="disabled")
-        except Exception as e:
+        if self.dns_mode == "自定义":
             try:
-                if self.dns_mode == "自定义":
-                    self.dns_entry.pack(fill="x", padx=8, pady=2)
-            except Exception:
-                pass
+                self._open_custom_dns_dialog()
+            except Exception as e:
+                try:
+                    self.log("打开自定义 DNS 失败：%s" % e)
+                except Exception:
+                    pass
+            return
         self.save_settings()
         self.log(f"DNS 模式：{self.dns_mode}（重启代理后生效）")
+
+    def _open_custom_dns_dialog(self):
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("自定义 DNS")
+        dlg.geometry("420x180")
+        dlg.transient(self)
+        try:
+            dlg.grab_set()
+        except Exception:
+            pass
+        ctk.CTkLabel(dlg, text="请输入 DNS（多个用逗号分隔）", font=("Microsoft YaHei UI", 13)).pack(
+            anchor="w", padx=16, pady=(16, 6)
+        )
+        ent = ctk.CTkEntry(dlg, height=34, placeholder_text="例如 8.8.8.8,1.1.1.1")
+        ent.pack(fill="x", padx=16, pady=4)
+        try:
+            cur = ""
+            if getattr(self, "dns_entry", None) is not None:
+                cur = (self.dns_entry.get() or "").strip()
+            if not cur:
+                cur = getattr(self, "custom_dns", "") or "8.8.8.8,1.1.1.1"
+            ent.insert(0, cur)
+        except Exception:
+            ent.insert(0, "8.8.8.8,1.1.1.1")
+
+        def _ok():
+            val = (ent.get() or "").strip() or "8.8.8.8,1.1.1.1"
+            try:
+                if getattr(self, "dns_entry", None) is not None:
+                    self.dns_entry.delete(0, "end")
+                    self.dns_entry.insert(0, val)
+            except Exception:
+                pass
+            self.custom_dns = val
+            self.dns_mode = "自定义"
+            try:
+                self.dns_combo.set("自定义")
+            except Exception:
+                pass
+            self.save_settings()
+            self.log("DNS 模式：自定义 → %s（重启代理后生效）" % val)
+            try:
+                dlg.destroy()
+            except Exception:
+                pass
+
+        def _cancel():
+            try:
+                self.dns_mode = "系统默认"
+                self.dns_combo.set("系统默认")
+            except Exception:
+                pass
+            try:
+                dlg.destroy()
+            except Exception:
+                pass
+
+        bf = ctk.CTkFrame(dlg, fg_color="transparent")
+        bf.pack(fill="x", padx=16, pady=16)
+        ctk.CTkButton(bf, text="确定", width=100, command=_ok).pack(side="right", padx=4)
+        ctk.CTkButton(bf, text="取消", width=100, fg_color="gray", command=_cancel).pack(side="right", padx=4)
 
     def on_loglevel_change(self, value=None):
         self.log_level = self.loglevel_combo.get() or "警告"
