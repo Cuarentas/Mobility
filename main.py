@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.65"
+APP_VERSION = "0.29.66"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1052,10 +1052,33 @@ def parse_clash_proxies(text: str) -> list:
             continue
         node = None
         if typ == "trojan":
-            node = {"protocol": "trojan", "name": name, "address": server, "port": port_i,
-                    "password": fields.get("password") or "",
-                    "sni": fields.get("sni") or fields.get("servername") or server,
-                    "network": (fields.get("network") or "tcp").lower()}
+            # path/host 常在 ws-opts 嵌套里，行解析容易丢，用块文本二次提取
+            path = fields.get("path") or ""
+            host = fields.get("host") or ""
+            fp = fields.get("client-fingerprint") or fields.get("fp") or "chrome"
+            try:
+                m = _re.search(r"path:\s*['\"]?([^'\"\n]+)", block)
+                if m and not path:
+                    path = m.group(1).strip()
+                m = _re.search(r"(?i)(?:headers:\s*\{\s*Host\s*:\s*|Host\s*:\s*)['\"]?([^'\"\n\},]+)", block)
+                if m and not host:
+                    host = m.group(1).strip()
+                m = _re.search(r"(?i)(?:client-fingerprint|fp)\s*:\s*['\"]?([\w-]+)", block)
+                if m:
+                    fp = m.group(1).strip() or fp
+            except Exception:
+                pass
+            sni = fields.get("sni") or fields.get("servername") or host or server
+            node = {
+                "protocol": "trojan", "name": name, "address": server, "port": port_i,
+                "password": fields.get("password") or "",
+                "sni": sni,
+                "host": host or sni,
+                "path": path or "",
+                "network": (fields.get("network") or "tcp").lower(),
+                "fp": fp or "chrome",
+                "security": "tls",
+            }
         elif typ == "vmess":
             node = {"protocol": "vmess", "name": name, "address": server, "port": port_i,
                     "uuid": fields.get("uuid") or fields.get("id") or "",
@@ -1065,13 +1088,24 @@ def parse_clash_proxies(text: str) -> list:
                     "path": fields.get("path") or "", "host": fields.get("host") or "",
                     "tls": "tls" if str(fields.get("tls")).lower() in ("true", "tls", "1") else ""}
         elif typ == "vless":
+            path = fields.get("path") or ""
+            host = fields.get("host") or ""
+            try:
+                m = _re.search(r"path:\s*['\"]?([^'\"\n]+)", block)
+                if m and not path:
+                    path = m.group(1).strip()
+                m = _re.search(r"(?i)(?:headers:\s*\{\s*Host\s*:\s*|Host\s*:\s*)['\"]?([^'\"\n\},]+)", block)
+                if m and not host:
+                    host = m.group(1).strip()
+            except Exception:
+                pass
             node = {"protocol": "vless", "name": name, "address": server, "port": port_i,
                     "uuid": fields.get("uuid") or fields.get("id") or "",
                     "flow": fields.get("flow") or "",
                     "security": fields.get("security") or "tls",
                     "network": (fields.get("network") or "tcp").lower(),
-                    "path": fields.get("path") or "", "host": fields.get("host") or "",
-                    "sni": fields.get("servername") or fields.get("sni") or "",
+                    "path": path, "host": host,
+                    "sni": fields.get("servername") or fields.get("sni") or host or "",
                     "pbk": fields.get("public-key") or fields.get("pbk") or "",
                     "sid": fields.get("short-id") or fields.get("sid") or "",
                     "fp": fields.get("client-fingerprint") or fields.get("fp") or "chrome"}
@@ -2424,7 +2458,7 @@ class App(ctk.CTk):
         right_wrap = ctk.CTkFrame(mid, width=rw)
         right_wrap.pack(side="right", fill="y")
         right_wrap.pack_propagate(False)
-        right = ctk.CTkScrollableFrame(right_wrap, width=max(196, rw - 12))
+        right = ctk.CTkScrollableFrame(right_wrap, width=max(150, min(168, rw - 12)))
         right.pack(fill="both", expand=True)
         ctk.CTkLabel(right, text="⚙ 设置", font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w", padx=8, pady=(6, 6))
 
@@ -3613,17 +3647,50 @@ class App(ctk.CTk):
             pass
         return result["value"]
 
+    def _delete_group_nodes(self, group_name: str):
+        """删除指定分组内全部节点。"""
+        g = (group_name or "").strip()
+        if not g or g == "所有":
+            return
+        try:
+            before = len(self.nodes or [])
+            self.nodes = [n for n in (self.nodes or []) if (n.get("_group") or n.get("group") or "") != g]
+            removed = before - len(self.nodes)
+            self.log("操作：已删除分组「%s」节点 %d 个" % (g, removed))
+            if getattr(self, "_selected_group_view", None) == g:
+                self._selected_group_view = "所有"
+            try:
+                self.save_settings()
+            except Exception:
+                pass
+            try:
+                self.refresh_node_list(keep_selection=False)
+            except Exception:
+                pass
+        except Exception as e:
+            try:
+                self.log("删除分组失败：%s" % e)
+            except Exception:
+                pass
+
     def open_group_context_menu(self, group_name: str, anchor_widget=None):
-        """分组栏右键二级菜单：重命名 + 订阅更新。"""
+        """分组栏右键：编辑/删除/订阅更新（对齐 v2rayN 常用项）。"""
         gname = (group_name or "").strip()
+        if gname == "所有":
+            try:
+                self._popup_action_menu("分组：所有", [("（全部节点，无更多操作）", lambda: None)], anchor_widget)
+            except Exception:
+                pass
+            return
         hours = float(getattr(self, "_custom_refresh_hours", 0) or 0)
         if hours > 0:
-            sub_label = "订阅更新：%g小时（点击修改）" % hours
+            sub_label = "订阅更新：%g小时" % hours
         else:
-            sub_label = "订阅更新：小时（点击填写，留空=不更新）"
+            sub_label = "订阅更新间隔…"
         actions = [
-            ("重命名此分组", lambda n=gname: self.rename_node_group_dialog(preset=n)),
+            ("编辑（重命名）", lambda n=gname: self.rename_node_group_dialog(preset=n)),
             (sub_label, self._dialog_custom_refresh_hours),
+            ("删除此分组", lambda n=gname: self._delete_group_nodes(n)),
         ]
         try:
             self._popup_action_menu("分组：%s" % (gname[:20] or "未命名"), actions, anchor_widget)
@@ -8789,7 +8856,17 @@ class App(ctk.CTk):
                         except Exception:
                             pass
                     self._group_bar_btns = {}
+                    # 虚拟分组「所有」：展示全部节点（对齐 v2rayN）
+                    if order and "所有" not in order:
+                        order = ["所有"] + list(order)
+                    try:
+                        groups["所有"] = list(nodes)
+                    except Exception:
+                        groups["所有"] = []
                     sel = getattr(self, "_selected_group_view", None)
+                    if not sel:
+                        sel = "所有"
+                        self._selected_group_view = sel
                     if order and sel not in order:
                         sel = order[0]
                         self._selected_group_view = sel
@@ -8847,7 +8924,9 @@ class App(ctk.CTk):
                 pass
 
             sel = getattr(self, "_selected_group_view", None)
-            if sel and sel in groups:
+            if sel == "所有":
+                node_list = list(nodes)
+            elif sel and sel in groups:
                 node_list = list(groups.get(sel) or [])
                 try:
                     import re as _re
