@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.67"
+APP_VERSION = "0.29.68"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2030,11 +2030,16 @@ class App(ctk.CTk):
             sh = int(self.winfo_screenheight() or 768)
         except Exception:
             sw, sh = 1366, 768
-        win_w = max(820, min(1100, int(sw * 0.72)))
-        win_h = max(620, min(820, int(sh * 0.82)))
+        # 笔记本友好：按屏幕比例自适应，避免超出可见区域
+        win_w = max(760, min(980, int(sw * 0.70)))
+        win_h = max(560, min(700, int(sh * 0.78)))
+        if sh <= 800:
+            win_h = min(win_h, max(520, int(sh * 0.88)))
+        if sw <= 1366:
+            win_w = min(win_w, max(760, int(sw * 0.78)))
         self.geometry("%dx%d" % (win_w, win_h))
         self.resizable(True, True)
-        self.minsize(min(780, win_w), min(580, win_h))
+        self.minsize(min(720, win_w), min(520, win_h))
         self._ui_screen = (sw, sh)
 
         self.base_dir = get_base_dir()
@@ -10086,7 +10091,8 @@ class App(ctk.CTk):
         if only_group:
             g0 = str(only_group).strip()
             # 虚拟分组「所有」：测全部节点
-            if g0 in ("所有", "全部", "All", "all"):
+            g0_plain = g0.replace("在线：", "").replace("在线:", "").replace("本地：", "").replace("本地:", "").strip()
+            if g0 in ("所有", "全部", "All", "all") or g0_plain.startswith("所有") or g0_plain.split("(")[0].strip() == "所有":
                 self._last_tested_group = "所有"
                 self.log("测速全部分组节点：%s 个" % len(targets))
             else:
@@ -11076,28 +11082,125 @@ class App(ctk.CTk):
         self._notify_proxy_change()
         return ok
 
-    def kill_stale_core_processes(self):
-        """结束后台由本软件拉起的核心，并释放被残留核心占用的本地端口。"""
-        procs = []
+
+    def _our_core_dirs(self):
+        dirs = []
+        try:
+            d = getattr(self, "core_dir", None)
+            if d:
+                dirs.append(str(Path(d).resolve()).lower())
+        except Exception:
+            pass
+        try:
+            b = getattr(self, "base_dir", None)
+            if not b:
+                try:
+                    b = get_base_dir()
+                except Exception:
+                    b = None
+            if b:
+                dirs.append(str(Path(b).resolve()).lower())
+                dirs.append(str((Path(b) / "core").resolve()).lower())
+        except Exception:
+            pass
+        out = []
+        for x in dirs:
+            if x and x not in out:
+                out.append(x)
+        return out
+
+    def _pid_is_our_core(self, pid) -> bool:
+        try:
+            ipid = int(pid)
+        except Exception:
+            return False
+        if ipid <= 4:
+            return False
+        try:
+            flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+        except Exception:
+            flags = 0
+        path = ""
+        try:
+            out = subprocess.check_output(
+                ["wmic", "process", "where", "ProcessId=%s" % ipid, "get", "ExecutablePath", "/VALUE"],
+                creationflags=flags, text=True, errors="ignore", timeout=2,
+            )
+            for line in (out or "").splitlines():
+                if line.upper().startswith("EXECUTABLEPATH="):
+                    path = line.split("=", 1)[-1].strip().strip('"')
+                    break
+        except Exception:
+            path = ""
+        if not path:
+            return False
+        pl = path.replace("/", "\\").lower()
+        for d in self._our_core_dirs():
+            if d and d in pl:
+                return True
+        return False
+
+    def _kill_our_core_processes(self, ports=None):
+        """只结束本软件目录下的核心进程，绝不全局 taskkill /IM xray.exe。"""
         for attr in ("xray_process", "singbox_process", "mihomo_process", "hysteria_process"):
             proc = getattr(self, attr, None)
             if proc is not None:
-                procs.append((attr, proc))
-        for attr, proc in procs:
-            try:
-                if proc.poll() is None:
-                    proc.kill()
-            except Exception:
-                pass
-            try:
-                setattr(self, attr, None)
-            except Exception:
-                pass
+                try:
+                    if proc.poll() is None:
+                        proc.kill()
+                except Exception:
+                    pass
+                try:
+                    setattr(self, attr, None)
+                except Exception:
+                    pass
+        if sys.platform != "win32":
+            return
         try:
-            self._free_core_ports()
+            flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+        except Exception:
+            flags = 0
+        if ports is None:
+            try:
+                ports = [int(self.get_ports()[0]), int(self.get_ports()[1])]
+            except Exception:
+                ports = [10808, 10809]
+        pids = set()
+        try:
+            out = subprocess.check_output(
+                ["netstat", "-ano", "-p", "tcp"],
+                creationflags=flags, text=True, errors="ignore", timeout=3,
+            )
+            for line in (out or "").splitlines():
+                ls = line.strip()
+                up = ls.upper()
+                if "LISTENING" not in up and "侦听" not in ls:
+                    continue
+                for port in ports:
+                    if (":%s" % port) in ls:
+                        parts = ls.split()
+                        if parts and parts[-1].isdigit() and int(parts[-1]) > 4:
+                            pids.add(int(parts[-1]))
+        except Exception:
+            pass
+        for pid in pids:
+            try:
+                if self._pid_is_our_core(pid):
+                    subprocess.run(
+                        ["taskkill", "/F", "/PID", str(pid)],
+                        capture_output=True, creationflags=flags, timeout=2,
+                    )
+            except Exception:
+                pass
+
+    def kill_stale_core_processes(self):
+        """结束后台由本软件拉起的核心。"""
+        try:
+            self._kill_our_core_processes()
         except Exception:
             pass
 
+    
     def _port_is_busy(self, port: int) -> bool:
         try:
             import socket
@@ -11132,99 +11235,17 @@ class App(ctk.CTk):
             pass
 
     def _free_core_ports(self):
-        """释放被残留核心占用的本地端口；挂起进程用 taskkill /IM 兜底。"""
-        if sys.platform != "win32":
-            return
-        try:
-            flags = subprocess.CREATE_NO_WINDOW
-        except Exception:
-            flags = 0
-        allow_names = {
-            "mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe",
-            "hysteria.exe", "hysteria2.exe",
-        }
+        """仅释放本软件核心占用的本地端口。"""
         try:
             ports = [int(self.get_ports()[0]), int(self.get_ports()[1])]
         except Exception:
             ports = [10808, 10809]
-        pids = set()
         try:
-            out = subprocess.check_output(
-                ["netstat", "-ano", "-p", "tcp"],
-                creationflags=flags, text=True, errors="ignore",
-            )
-            for line in (out or "").splitlines():
-                ls = line.strip()
-                up = ls.upper()
-                if "LISTENING" not in up and "侦听" not in ls:
-                    continue
-                for port in ports:
-                    if (":%s" % port) in ls:
-                        parts = ls.split()
-                        if parts and parts[-1].isdigit() and int(parts[-1]) > 0:
-                            pids.add(parts[-1])
+            self._kill_our_core_processes(ports=ports)
         except Exception:
             pass
-        # 结束占用目标端口的进程（跳过 System/空闲 PID）
-        # 只结束本软件核心占用，不碰 v2rayN 等其它代理
-        our_names = {
-            "mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe",
-            "hysteria.exe", "hysteria2.exe",
-        }
-        for pid in pids:
-            try:
-                ipid = int(pid)
-            except Exception:
-                continue
-            if ipid <= 4:
-                continue
-            name = ""
-            try:
-                po = subprocess.check_output(
-                    ["tasklist", "/FI", "PID eq %s" % ipid, "/FO", "CSV", "/NH"],
-                    creationflags=flags, text=True, errors="ignore",
-                )
-                name = (po or "").strip().strip('"').split('","')[0].strip('"').lower()
-            except Exception:
-                name = ""
-            if name not in our_names:
-                continue
-            try:
-                subprocess.run(
-                    ["taskkill", "/F", "/PID", str(ipid)],
-                    capture_output=True, creationflags=flags,
-                )
-            except Exception:
-                pass
-        for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe", "hysteria.exe"):
-            try:
-                subprocess.run(
-                    ["taskkill", "/F", "/IM", im, "/T"],
-                    capture_output=True, creationflags=flags,
-                )
-            except Exception:
-                pass
-        try:
-            import time as _t
-            _t.sleep(0.15)
-        except Exception:
-            pass
-        if any(self._port_is_busy(p) for p in ports):
-            for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
-                try:
-                    subprocess.run(
-                        ["taskkill", "/F", "/IM", im],
-                        capture_output=True, creationflags=flags,
-                    )
-                except Exception:
-                    pass
-            try:
-                import time as _t
-                _t.sleep(0.12)
-            except Exception:
-                pass
 
-
+    
     def restore_network_environment(self, kill_cores: bool = True):
         """停止核心并还原系统代理（优先还原进入前的设置，兼容 v2rayN）。"""
         if getattr(self, "_restoring_network", False):
@@ -12837,14 +12858,10 @@ class App(ctk.CTk):
             # 热切换也清理端口，并尽量回到默认 10808/10809
             try:
                 flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-                for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
-                    try:
-                        subprocess.run(
-                            ["taskkill", "/F", "/IM", im, "/T"],
-                            capture_output=True, creationflags=flags, timeout=6,
-                        )
-                    except Exception:
-                        pass
+                try:
+                    self._kill_our_core_processes()
+                except Exception:
+                    pass
                 import time as _t
                 _t.sleep(0.4)
                 self._free_core_ports()
@@ -13531,18 +13548,18 @@ class App(ctk.CTk):
         if self.is_running:
             self.log("代理已在运行中，请先停止；或回车确认新节点以自动切换")
             return
-        # 卡住标志自动解除：超过 8s 视为异常残留
+        # 卡住标志：超过 3s 自动解除，避免要点两次
         import time as _tnow
         now = _tnow.time()
         if getattr(self, "_starting", False):
             t0 = float(getattr(self, "_starting_ts", 0) or 0)
-            if t0 and now - t0 < 8:
+            if t0 and now - t0 < 3:
                 self.log("正在启动，请稍候…")
                 return
             self._starting = False
         if getattr(self, "_restarting", False):
             t0 = float(getattr(self, "_restarting_ts", 0) or 0)
-            if t0 and now - t0 < 8 and getattr(self, "is_running", False):
+            if t0 and now - t0 < 3 and getattr(self, "is_running", False):
                 self.log("正在切换，请稍候…")
                 return
             self._restarting = False
@@ -13571,88 +13588,35 @@ class App(ctk.CTk):
         except Exception:
             pass
         self.log("---------- 开始启动 ----------")
-        # 清理残留核心与端口占用（解决挂起/端口被占用无法启动）
+        # 仅清理本软件残留核心（按路径过滤，绝不误杀 v2rayN），并尽量缩短等待
         try:
-            self.kill_stale_core_processes()
+            self._kill_our_core_processes()
         except Exception:
             pass
+        prefer_sp, prefer_hp = 10808, 10809
         try:
-            # 启动前强制清理；优先使用默认 10808/10809，仅在仍占用时临时换端口
-            flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-            for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
-                try:
-                    subprocess.run(
-                        ["taskkill", "/F", "/IM", im, "/T"],
-                        capture_output=True, creationflags=flags, timeout=3,
-                    )
-                except Exception:
-                    pass
-            import time as _t
-            _t.sleep(0.5)
-            try:
-                self._free_core_ports()
-            except Exception:
-                pass
-            _t.sleep(0.1)
-            prefer_sp, prefer_hp = 10808, 10809
-            # 固定默认端口；用户可在输入框自行修改后点「应用端口」
             if not getattr(self, "_user_ports_locked", False):
-                for _round in range(2):
-                    if (not self._port_is_busy(prefer_sp)) and (not self._port_is_busy(prefer_hp)):
-                        break
-                    for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
-                        try:
-                            subprocess.run(
-                                ["taskkill", "/F", "/IM", im, "/T"],
-                                capture_output=True, creationflags=flags, timeout=8,
-                            )
-                        except Exception:
-                            pass
-                    try:
-                        self._free_core_ports()
-                    except Exception:
-                        pass
-                    _t.sleep(0.12)
                 self._apply_listen_ports(prefer_sp, prefer_hp)
                 self._ports_temporarily_switched = False
                 if self._port_is_busy(prefer_sp) or self._port_is_busy(prefer_hp):
-                    self.log("警告：10808/10809 仍被占用，尝试临时端口 20808/20809…")
-                    alt_sp, alt_hp = 20808, 20809
-                    if (not self._port_is_busy(alt_sp)) and (not self._port_is_busy(alt_hp)):
-                        self._apply_listen_ports(alt_sp, alt_hp)
-                        self._ports_temporarily_switched = True
-                        self.log("已临时使用 SOCKS %s / HTTP %s" % (alt_sp, alt_hp))
-                    else:
-                        self.log("临时端口也被占用，请关闭其它代理软件后重试")
-        except Exception:
-            pass
-        try:
-            if getattr(self, "singbox_process", None):
-                self.stop_singbox()
-        except Exception:
-            pass
-        try:
-            if getattr(self, "mihomo_process", None):
-                self.stop_mihomo()
-        except Exception:
-            pass
-        try:
-            if getattr(self, "xray_process", None):
-                try:
-                    if self.xray_process.poll() is None:
-                        self.xray_process.kill()
-                except Exception:
-                    pass
-                self.xray_process = None
-        except Exception:
-            pass
-        try:
-            import time as _t
-            _t.sleep(0.1)
-        except Exception:
-            pass
-        try:
-            self._free_core_ports()
+                    try:
+                        self._kill_our_core_processes(ports=[prefer_sp, prefer_hp])
+                    except Exception:
+                        pass
+                    try:
+                        import time as _t
+                        _t.sleep(0.05)
+                    except Exception:
+                        pass
+                    if self._port_is_busy(prefer_sp) or self._port_is_busy(prefer_hp):
+                        self.log("警告：10808/10809 仍被占用，尝试临时端口 20808/20809…")
+                        alt_sp, alt_hp = 20808, 20809
+                        if (not self._port_is_busy(alt_sp)) and (not self._port_is_busy(alt_hp)):
+                            self._apply_listen_ports(alt_sp, alt_hp)
+                            self._ports_temporarily_switched = True
+                            self.log("已临时使用 SOCKS %s / HTTP %s" % (alt_sp, alt_hp))
+                        else:
+                            self.log("临时端口也被占用，请关闭其它代理软件后重试")
         except Exception:
             pass
 
@@ -14315,14 +14279,10 @@ class App(ctk.CTk):
             try:
                 if not getattr(self, "_user_ports_locked", False):
                     flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-                    for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
-                        try:
-                            subprocess.run(
-                                ["taskkill", "/F", "/IM", im, "/T"],
-                                capture_output=True, creationflags=flags, timeout=5,
-                            )
-                        except Exception:
-                            pass
+                    try:
+                        self._kill_our_core_processes()
+                    except Exception:
+                        pass
                     import time as _t2
                     _t2.sleep(0.1)
                     self._restore_default_ports()
@@ -14450,11 +14410,10 @@ class App(ctk.CTk):
                 pass
             try:
                 flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-                for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
-                    try:
-                        subprocess.run(["taskkill", "/F", "/IM", im, "/T"], capture_output=True, creationflags=flags, timeout=1)
-                    except Exception:
-                        pass
+                try:
+                    self._kill_our_core_processes()
+                except Exception:
+                    pass
             except Exception:
                 pass
             try:
@@ -14475,11 +14434,10 @@ class App(ctk.CTk):
                 pass
         try:
             flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-            for im in ("mihomo.exe", "xray.exe", "sing-box.exe", "singbox.exe"):
-                try:
-                    subprocess.run(["taskkill", "/F", "/IM", im, "/T"], capture_output=True, creationflags=flags, timeout=2)
-                except Exception:
-                    pass
+            try:
+                self._kill_our_core_processes()
+            except Exception:
+                pass
         except Exception:
             pass
         # 已在托盘/最小化时再次关闭 = 真正退出（解决任务栏「关闭窗口」关不掉）
