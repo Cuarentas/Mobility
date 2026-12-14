@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.72"
+APP_VERSION = "0.29.73"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1578,59 +1578,170 @@ def is_private_ip(host: str) -> bool:
         return False
 
 
-def tcp_ping(host: str, port: int, timeout: float = TEST_TIMEOUT) -> int | None:
-    """TCP 连通性测速。IPv6 字面量走 IPv6，域名优先试 IPv4。"""
+
+def extract_hosts_from_node(node: dict) -> list:
+    """从节点字段/名称中提取可测速主机（IPv4/IPv6/域名），清洗脏数据。"""
+    hosts = []
+    seen = set()
+
+    def _add(v):
+        v = str(v or "").strip()
+        if not v:
+            return
+        parts = re.split(r"[\s|,;/]+", v)
+        for part in parts:
+            h = part.strip().strip("[]").strip("()").strip()
+            if not h or h.isdigit():
+                continue
+            if h.count(":") == 1 and not h.startswith("["):
+                left, right = h.rsplit(":", 1)
+                if right.isdigit():
+                    h = left.strip()
+            h = h.split("%")[0].strip()
+            if not h or len(h) < 3:
+                continue
+            if h.lower() in ("http", "https", "ws", "wss", "tcp", "udp", "tls", "ma", "masque"):
+                continue
+            if is_private_ip(h):
+                continue
+            is_v6 = (":" in h and not any(c.isalpha() for c in h.replace(":", "")))
+            if is_v6 and not has_ipv6_connectivity():
+                continue
+            key = h.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            hosts.append(h)
+
+    if not isinstance(node, dict):
+        return hosts
+    for k in ("ip", "address", "server", "ipv6", "servername", "hostname"):
+        _add(node.get(k))
     try:
-        host = str(host or "").strip().strip("[]").strip()
-        # 清理异常截断
-        if not host or host.endswith(":") and host.count(":") == 1:
-            return None
-        if host.count(":") >= 2 and not has_ipv6_connectivity():
-            return None
+        blob = " ".join(str(node.get(k) or "") for k in ("name", "uri", "_label", "host", "sni"))
+        for m in re.finditer(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", blob):
+            _add(m.group(1))
+        for m in re.finditer(r"\b((?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4})\b", blob):
+            _add(m.group(1))
+    except Exception:
+        pass
+    return hosts
+
+
+
+def udp_probe(host: str, port: int, timeout: float = 2.0) -> int | None:
+    """UDP 可达性粗测（WG/TUIC/Hy2）。无法保证真实 RTT，仅作存活参考。"""
+    try:
+        host = str(host or "").strip().strip("[]")
         port = int(port)
         if not host or port <= 0:
             return None
-        timeout = float(timeout or TEST_TIMEOUT)
-        if timeout < 0.5:
-            timeout = 0.5
-        is_v6 = ":" in host and not host.replace(":", "").replace(".", "").isdigit()
+        is_v6 = ":" in host and not any(c.isalpha() for c in host.replace(":", ""))
+        if is_v6 and not has_ipv6_connectivity():
+            return None
+        family = socket.AF_INET6 if is_v6 else socket.AF_INET
+        s = socket.socket(family, socket.SOCK_DGRAM)
         try:
-            if is_v6:
-                infos = socket.getaddrinfo(host, port, socket.AF_INET6, socket.SOCK_STREAM)
-            else:
-                infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        except Exception:
+            s.settimeout(float(timeout or 2.0))
+            t0 = time.perf_counter()
+            # 发送最小探测包；多数实现不回包，connect+send 成功即认为端口可能开放
             try:
-                infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+                s.connect((host, port))
+                s.send(b"\x00\x00\x00\x00")
             except Exception:
                 return None
-        if not infos:
-            return None
-        if not is_v6:
+            # 尝试读，超时也算完成一次探测
             try:
-                infos = sorted(infos, key=lambda x: 0 if x[0] == socket.AF_INET else 1)
+                s.recv(64)
             except Exception:
                 pass
-        for family, socktype, proto, _, sockaddr in infos[:6]:
-            s = None
+            ms = int((time.perf_counter() - t0) * 1000)
+            # UDP 无回包时给出偏大延迟标记，避免被当成最优
+            if ms < 30:
+                ms = 30
+            return ms
+        finally:
             try:
-                s = socket.socket(family, socktype, proto)
-                s.settimeout(timeout)
-                t0 = time.perf_counter()
-                s.connect(sockaddr)
-                ms = int((time.perf_counter() - t0) * 1000)
-                return max(0, ms)
+                s.close()
             except Exception:
-                continue
-            finally:
+                pass
+    except Exception:
+        return None
+
+
+def tcp_ping(host: str, port: int, timeout: float = TEST_TIMEOUT) -> int | None:
+    """TCP 连通性测速。自动清洗 host，支持 IPv4/IPv6/域名。"""
+    try:
+        host = str(host or "").strip().strip("[]").strip()
+        # 去掉异常尾巴：空格、竖线、端口残留
+        if not host:
+            return None
+        if " " in host or "|" in host or ";" in host:
+            # 只取第一段合法 token
+            for part in re.split(r"[\s|,;]+", host):
+                part = part.strip().strip("[]")
+                if not part:
+                    continue
+                if part.isdigit():
+                    continue
+                host = part
+                break
+        host = host.split("%")[0].strip()
+        if host.endswith(":") and host.count(":") == 1:
+            return None
+        try:
+            port = int(port)
+        except Exception:
+            return None
+        if not host or port <= 0 or port > 65535:
+            return None
+        timeout = float(timeout or TEST_TIMEOUT)
+        if timeout < 0.8:
+            timeout = 0.8
+        # 纯 IPv6 且本机无 IPv6：直接跳过
+        is_v6_literal = (":" in host and not any(c.isalpha() for c in host.replace(":", "")))
+        if is_v6_literal and not has_ipv6_connectivity():
+            return None
+        t0 = time.perf_counter()
+        try:
+            if is_v6_literal:
+                infos = socket.getaddrinfo(host, port, socket.AF_INET6, socket.SOCK_STREAM)
+            else:
+                # 域名：优先 IPv4，避免无 IPv6 环境拖死
                 try:
-                    if s is not None:
-                        s.close()
+                    infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
                 except Exception:
-                    pass
+                    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except Exception:
+            return None
+        if not infos:
+            return None
+        # 尝试最多 2 个解析结果
+        last_err = None
+        for info in infos[:2]:
+            try:
+                af, socktype, proto, _canon, sa = info
+                s = socket.socket(af, socktype, proto)
+                try:
+                    s.settimeout(timeout)
+                    t1 = time.perf_counter()
+                    s.connect(sa)
+                    ms = int((time.perf_counter() - t1) * 1000)
+                    if ms < 0:
+                        ms = 0
+                    return ms
+                finally:
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+            except Exception as e:
+                last_err = e
+                continue
         return None
     except Exception:
         return None
+
 
 
 def build_ws_settings(node: dict, sni: str = "") -> dict:
@@ -10358,6 +10469,8 @@ class App(ctk.CTk):
             try:
                 if not isinstance(node, dict):
                     return i, None
+                if getattr(self, "_halt_actions", False):
+                    return i, None
                 proto = str(node.get("protocol") or "").lower()
                 ports = []
                 try:
@@ -10366,41 +10479,37 @@ class App(ctk.CTk):
                     p0 = 0
                 if p0 > 0:
                     ports.append(p0)
-                if proto in ("masque", "wireguard", "wg"):
-                    for p in (443, 8443, 8095, 2053, 2083, 2087, 2096, 8880, 50443, 50470, 50805, 51007, 58000, 8883):
+                # 协议附加端口
+                if proto in ("masque",):
+                    for p in (443, 8443, 8095, 2053, 2083, 2087, 2096, 8880, 50443):
+                        if p not in ports:
+                            ports.append(p)
+                elif proto in ("wireguard", "wg"):
+                    for p in (ports[:1] or [51820]) + [443, 51820, 2408, 4500]:
+                        if p not in ports:
+                            ports.append(p)
+                elif proto in ("tuic", "hysteria", "hysteria2", "hy2"):
+                    for p in (ports[:1] or [443]) + [443, 8443, 25565]:
                         if p not in ports:
                             ports.append(p)
                 elif not ports:
                     ports = [443]
 
-                hosts = []
-                def _add_host(v):
-                    v = str(v or "").strip().strip("[]").strip().rstrip("|").strip()
-                    if not v or is_private_ip(v):
-                        return
-                    if v not in hosts:
-                        hosts.append(v)
-
-                try:
-                    import re as _re
-                    nm = str(node.get("name") or "") + " " + str(node.get("uri") or "")
-                    for m in _re.finditer(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", nm):
-                        _add_host(m.group(1))
-                    for m in _re.finditer(r"\b((?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4})\b", nm):
-                        _add_host(m.group(1))
-                except Exception:
-                    pass
-                for k in ("ip", "address", "server", "ipv6", "servername"):
-                    _add_host(node.get(k))
-
+                hosts = extract_hosts_from_node(node)
                 if not hosts:
                     return i, None
 
-                to = min(float(timeout) if timeout else 5.0, 4.0)
+                to = float(timeout) if timeout else 5.0
+                if to < 2.0:
+                    to = 2.0
+                if to > 8.0:
+                    to = 8.0
+                # 先 TCP（最通用）
                 attempts = 0
-                max_attempts = 8 if proto == "masque" else 3
+                max_attempts = 10 if proto == "masque" else 6
+                best = None
                 for h in hosts:
-                    for p in ports[:4]:
+                    for p in ports[:5]:
                         if attempts >= max_attempts:
                             break
                         attempts += 1
@@ -10409,10 +10518,23 @@ class App(ctk.CTk):
                         except Exception:
                             ms = None
                         if ms is not None:
-                            return i, ms
+                            if best is None or ms < best:
+                                best = ms
+                            # 找到一个可用即可返回（追求速度）
+                            return i, int(ms)
                     if attempts >= max_attempts:
                         break
-                return i, None
+                # UDP 协议兜底：对 host:port 做 UDP 探测（仅判断可达性）
+                if best is None and proto in ("tuic", "hysteria", "hysteria2", "hy2", "wireguard", "wg"):
+                    for h in hosts[:2]:
+                        for p in ports[:2]:
+                            try:
+                                ms = udp_probe(h, p, timeout=min(2.5, to))
+                            except Exception:
+                                ms = None
+                            if ms is not None:
+                                return i, int(ms)
+                return i, best
             except Exception:
                 return i, None
 
