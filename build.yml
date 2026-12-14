@@ -1,0 +1,627 @@
+name: Build Portable
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号(留空自动+1)或手动填写'
+        required: false
+        default: ''
+        type: string
+      prerelease:
+        description: '是否标记为预发布（Pre-release）'
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 解析版本号（可自动递增）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          is_semver() {
+            local x="${1#v}"
+            [[ "$x" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ "$x" =~ ^[0-9]+\.[0-9]+$ ]]
+          }
+
+          # 规则：日常构建只升补丁号（v0.26.9 → v0.26.10）；大版本由手动填写
+          auto_bump() {
+            local base="$1"
+            base="$(echo "$base" | tr -d '[:space:]')"
+            [[ "$base" =~ ^v ]] || base="v${base}"
+            local num="${base#v}"
+            if [[ "$num" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              echo "v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+            elif [[ "$num" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
+              echo "v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.1"
+            else
+              echo ""
+            fi
+          }
+
+          # 收集候选：最新 Release + 若干 tag，取有效且最新的 semver
+          LATEST_REL="$(gh release list --limit 5 --json tagName --jq '.[].tagName' 2>/dev/null || true)"
+          LATEST_TAGS="$(gh api "repos/${GITHUB_REPOSITORY}/tags?per_page=20" --jq '.[].name' 2>/dev/null || true)"
+
+          BASE=""
+          BEST_N=0
+          while IFS= read -r cand; do
+            cand="$(echo "$cand" | tr -d '[:space:]')"
+            [ -z "$cand" ] && continue
+            is_semver "$cand" || continue
+            num="${cand#v}"
+            # 数值比较：major*1e8 + minor*1e4 + patch（补丁号可 >9，如 0.26.10）
+            if [[ "$num" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              n=$(( ${BASH_REMATCH[1]} * 100000000 + ${BASH_REMATCH[2]} * 10000 + ${BASH_REMATCH[3]} ))
+            elif [[ "$num" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
+              n=$(( ${BASH_REMATCH[1]} * 100000000 + ${BASH_REMATCH[2]} * 10000 ))
+            else
+              continue
+            fi
+            if [ "$n" -gt "$BEST_N" ]; then
+              BEST_N=$n
+              BASE="$cand"
+            fi
+          done < <(printf '%s\n%s\n' "$LATEST_REL" "$LATEST_TAGS")
+
+          echo "选中的上一有效版本: ${BASE:-（无）}"
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="$(echo "${INPUT_VERSION:-}" | tr -d '[:space:]')"
+            if [ -z "${VERSION}" ]; then
+              if [ -n "${BASE}" ]; then
+                VERSION="$(auto_bump "${BASE}")"
+              else
+                VERSION="v0.1.0"
+              fi
+              echo "未填写版本号，已自动生成: ${VERSION}（基于 ${BASE:-无}）"
+            fi
+          else
+            VERSION="${GITHUB_REF_NAME}"
+          fi
+
+          VERSION="$(echo "${VERSION}" | tr -d '[:space:]')"
+          if [[ ! "${VERSION}" =~ ^v ]]; then
+            VERSION="v${VERSION}"
+          fi
+          if [ -z "${VERSION}" ] || [ "${VERSION}" = "v" ] || ! is_semver "${VERSION}"; then
+            echo "::error::版本号无效: '${VERSION}'，请填写如 v0.20.5"
+            exit 1
+          fi
+
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "========================================"
+          echo "  上一有效版本: ${BASE:-（无）}"
+          echo "  本次版本    : ${VERSION}"
+          echo "========================================"
+
+          {
+            echo "## 版本"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "|------|-----|"
+            echo "| 上一有效版本 | \`${BASE:-无}\` |"
+            echo "| 本次版本 | \`${VERSION}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if gh release view "${VERSION}" >/dev/null 2>&1; then
+            echo "::error::Release ${VERSION} 已存在"
+            exit 1
+          fi
+          if git ls-remote --tags origin "refs/tags/${VERSION}" | grep -q "refs/tags/${VERSION}$"; then
+            echo "::error::Git tag ${VERSION} 已存在"
+            exit 1
+          fi
+          echo "版本可用，继续构建。"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -U pip wheel
+          pip install -r requirements.txt pyinstaller
+          python -m PyInstaller --version
+
+      - name: Cache core binaries
+        id: cache-core
+        uses: actions/cache@v4
+        with:
+          path: core-cache
+          # 需要强制刷新核心时把 v1 改成 v2
+          key: core-win64-${{ runner.os }}-v1
+          restore-keys: |
+            core-win64-${{ runner.os }}-
+
+      - name: Download Xray-core and geo data
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Path "core" -Force | Out-Null
+          New-Item -ItemType Directory -Path "core-cache" -Force | Out-Null
+
+          function Ensure-File($path, $url) {
+            if ((Test-Path $path) -and ((Get-Item $path).Length -gt 1000)) {
+              Write-Host "cache hit: $path ($((Get-Item $path).Length) bytes)"
+              return
+            }
+            Write-Host "downloading: $url"
+            & curl.exe -L --fail --retry 3 --retry-delay 2 -A "Mozilla/5.0" -o $path $url
+            if (-not (Test-Path $path)) { throw "download failed: $path" }
+            if ((Get-Item $path).Length -lt 1000) { throw "download too small: $path" }
+            Write-Host "saved: $path ($((Get-Item $path).Length) bytes)"
+          }
+
+          # 1) Xray
+          Ensure-File "core-cache\xray.zip" "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-windows-64.zip"
+          if (Test-Path "core\xray.exe") { Remove-Item "core\xray.exe" -Force -ErrorAction SilentlyContinue }
+          Expand-Archive -Path "core-cache\xray.zip" -DestinationPath "core" -Force
+          if (-not (Test-Path "core\xray.exe")) { throw "xray.exe not found after extract" }
+
+          # 2) geo
+          Ensure-File "core-cache\geoip.dat" "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat"
+          Ensure-File "core-cache\geosite.dat" "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat"
+          Copy-Item "core-cache\geoip.dat" "core\geoip.dat" -Force
+          Copy-Item "core-cache\geosite.dat" "core\geosite.dat" -Force
+
+          # 3) wintun
+          Ensure-File "core-cache\wintun.zip" "https://www.wintun.net/builds/wintun-0.14.1.zip"
+          if (Test-Path "wintun_extract") { Remove-Item -Recurse -Force "wintun_extract" }
+          Expand-Archive -Path "core-cache\wintun.zip" -DestinationPath "wintun_extract" -Force
+          $dll = Get-ChildItem -Path "wintun_extract" -Recurse -Filter "wintun.dll" | Where-Object { $_.FullName -match "amd64" } | Select-Object -First 1
+          if (-not $dll) { $dll = Get-ChildItem -Path "wintun_extract" -Recurse -Filter "wintun.dll" | Select-Object -First 1 }
+          if (-not $dll) { throw "wintun.dll not found in zip" }
+          Copy-Item $dll.FullName "core\wintun.dll" -Force
+
+          # 4) sing-box
+          if (-not ((Test-Path "core-cache\sing-box.exe") -and ((Get-Item "core-cache\sing-box.exe").Length -gt 1000))) {
+            Write-Host "resolving sing-box latest..."
+            $api = "https://api.github.com/repos/SagerNet/sing-box/releases/latest"
+            $rel = Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "Mobility-Build" }
+            $asset = $rel.assets | Where-Object { $_.name -match "windows-amd64\.zip$" -and $_.name -notmatch "cgo" } | Select-Object -First 1
+            if (-not $asset) { $asset = $rel.assets | Where-Object { $_.name -match "windows-amd64" -and $_.name -like "*.zip" } | Select-Object -First 1 }
+            if (-not $asset) { throw "sing-box windows-amd64 asset not found" }
+            Write-Host "sing-box asset: $($asset.name)"
+            Ensure-File "core-cache\singbox.zip" $asset.browser_download_url
+            if (Test-Path "singbox_extract") { Remove-Item -Recurse -Force "singbox_extract" }
+            Expand-Archive -Path "core-cache\singbox.zip" -DestinationPath "singbox_extract" -Force
+            $sb = Get-ChildItem -Path "singbox_extract" -Recurse -Filter "sing-box.exe" | Select-Object -First 1
+            if (-not $sb) { throw "sing-box.exe not found after extract" }
+            Copy-Item $sb.FullName "core-cache\sing-box.exe" -Force
+          } else {
+            Write-Host "cache hit: sing-box.exe"
+          }
+          Copy-Item "core-cache\sing-box.exe" "core\sing-box.exe" -Force
+
+          # 5) mihomo
+          if (-not ((Test-Path "core-cache\mihomo.exe") -and ((Get-Item "core-cache\mihomo.exe").Length -gt 1000))) {
+            Write-Host "resolving mihomo latest..."
+            $mapi = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
+            $mrel = Invoke-RestMethod -Uri $mapi -Headers @{ "User-Agent" = "Mobility-Build" }
+            $masset = $mrel.assets | Where-Object { $_.name -match '^mihomo-windows-amd64-compatible' -and $_.name -like '*.zip' } | Select-Object -First 1
+            if (-not $masset) { $masset = $mrel.assets | Where-Object { $_.name -match '^mihomo-windows-amd64-v[\d.]+\.zip$' } | Select-Object -First 1 }
+            if (-not $masset) { $masset = $mrel.assets | Where-Object { $_.name -match 'windows-amd64' -and $_.name -like '*.zip' -and $_.name -notmatch 'go120' } | Select-Object -First 1 }
+            if (-not $masset) {
+              Write-Host "available assets:"
+              $mrel.assets | ForEach-Object { Write-Host " - $($_.name)" }
+              throw "mihomo windows-amd64 asset not found"
+            }
+            Write-Host "mihomo asset: $($masset.name)"
+            Ensure-File "core-cache\mihomo.zip" $masset.browser_download_url
+            if (Test-Path "mihomo_extract") { Remove-Item -Recurse -Force "mihomo_extract" }
+            Expand-Archive -Path "core-cache\mihomo.zip" -DestinationPath "mihomo_extract" -Force
+            $mh = Get-ChildItem -Path "mihomo_extract" -Recurse -Filter "*.exe" | Where-Object { $_.Name -match 'mihomo' } | Select-Object -First 1
+            if (-not $mh) { $mh = Get-ChildItem -Path "mihomo_extract" -Recurse -Filter "*.exe" | Select-Object -First 1 }
+            if (-not $mh) { throw "mihomo.exe not found after extract" }
+            Copy-Item $mh.FullName "core-cache\mihomo.exe" -Force
+          } else {
+            Write-Host "cache hit: mihomo.exe"
+          }
+          Copy-Item "core-cache\mihomo.exe" "core\mihomo.exe" -Force
+
+          foreach ($f in @("xray.exe", "geoip.dat", "geosite.dat", "wintun.dll", "sing-box.exe", "mihomo.exe")) {
+            $fp = Join-Path "core" $f
+            if (-not (Test-Path $fp)) { throw "missing core file: $f" }
+            Write-Host "OK $f $((Get-Item $fp).Length)"
+          }
+          
+          # Hysteria2 第四核心
+          if (-not ((Test-Path "core-cache\hysteria.exe") -and ((Get-Item "core-cache\hysteria.exe").Length -gt 1000))) {
+            Write-Host "resolving hysteria latest..."
+            $hapi = "https://api.github.com/repos/apernet/hysteria/releases/latest"
+            $hrel = Invoke-RestMethod -Uri $hapi -Headers @{ "User-Agent" = "Mobility-Build" }
+            $hasset = $hrel.assets | Where-Object { $_.name -match "windows-amd64\.exe$" } | Select-Object -First 1
+            if (-not $hasset) { $hasset = $hrel.assets | Where-Object { $_.name -match "windows-amd64" } | Select-Object -First 1 }
+            if ($hasset) {
+              Write-Host "hysteria asset: $($hasset.name)"
+              & curl.exe -L --fail --retry 2 -A "Mozilla/5.0" -o "core-cache\hysteria.exe" $hasset.browser_download_url
+            } else { Write-Host "hysteria asset not found, skip" }
+          }
+          if (Test-Path "core-cache\hysteria.exe") {
+            Copy-Item "core-cache\hysteria.exe" "core\hysteria.exe" -Force
+            Write-Host "hysteria.exe ready"
+          }
+
+          Write-Host "======== core ready ========"
+
+      - name: Sync APP_VERSION with release tag
+
+
+        shell: pwsh
+        run: |
+          $ver = "${{ env.VERSION }}"
+          if ([string]::IsNullOrWhiteSpace($ver)) { $ver = "${{ steps.version.outputs.tag }}" }
+          $ver = $ver.Trim()
+          if ($ver.StartsWith("v") -or $ver.StartsWith("V")) { $ver = $ver.Substring(1) }
+          Write-Host "写入 APP_VERSION = $ver"
+          $py = Get-Content -Path "main.py" -Raw -Encoding UTF8
+          $py2 = [regex]::Replace($py, 'APP_VERSION\s*=\s*"[^"]*"', ('APP_VERSION = "{0}"' -f $ver))
+          [System.IO.File]::WriteAllText((Resolve-Path "main.py").Path, $py2, [System.Text.UTF8Encoding]::new($false))
+          Select-String -Path main.py -Pattern 'APP_VERSION' | Select-Object -First 1
+
+      - name: Build with PyInstaller (onedir)
+        shell: cmd
+        run: |
+          python -m PyInstaller --noconfirm --clean --log-level WARN --onedir --windowed --name Mobility --icon icons\mobility.ico --hidden-import=pystray --collect-all pystray --hidden-import=keyboard --collect-all keyboard --hidden-import=pyzbar --collect-all pyzbar --hidden-import=cv2 --hidden-import=qrcode --collect-all qrcode --add-data "icons;icons" main.py
+
+      
+      - name: Generate README from FEATURES
+        shell: pwsh
+        run: |
+          Write-Host "README will be finalized in Update README step"
+          if (-not (Test-Path "FEATURES.md")) {
+            Set-Content -Path "FEATURES.md" -Value "四核心：Xray / sing-box / Mihomo / Hysteria" -Encoding UTF8
+          }
+
+      - name: Package final zip (含 Xray-core 与 geo 数据)
+        shell: pwsh
+        run: |
+          $distDir = "dist\Mobility"
+          $coreDir = Join-Path $distDir "core"
+          if (-not (Test-Path $coreDir)) {
+            New-Item -ItemType Directory -Path $coreDir -Force | Out-Null
+          }
+
+          # 复制核心与 geo 数据
+          Copy-Item -Path "core\xray.exe" -Destination "$coreDir\xray.exe" -Force
+          # 图标资源
+          if (Test-Path "icons") {
+            Copy-Item -Path "icons" -Destination "$distDir\icons" -Recurse -Force
+            Write-Host "已复制 icons"
+          }
+          Copy-Item -Path "core\geoip.dat" -Destination "$coreDir\geoip.dat" -Force
+          Copy-Item -Path "core\geosite.dat" -Destination "$coreDir\geosite.dat" -Force
+          if (Test-Path "core\wintun.dll") {
+            Copy-Item -Path "core\wintun.dll" -Destination "$coreDir\wintun.dll" -Force
+          } else {
+            throw "缺少文件: wintun.dll"
+          }
+          if (Test-Path "core\sing-box.exe") {
+            Copy-Item -Path "core\sing-box.exe" -Destination "$coreDir\sing-box.exe" -Force
+          } else {
+            throw "缺少文件: sing-box.exe"
+          }
+          if (Test-Path "core\mihomo.exe") {
+            Copy-Item -Path "core\mihomo.exe" -Destination "$coreDir\mihomo.exe" -Force
+          }
+          if (Test-Path "core\hysteria.exe") {
+            Copy-Item -Path "core\hysteria.exe" -Destination "$coreDir\hysteria.exe" -Force
+          } else {
+            throw "缺少文件: mihomo.exe"
+          }
+
+          foreach ($f in @("xray.exe", "geoip.dat", "geosite.dat", "wintun.dll", "sing-box.exe", "mihomo.exe")) {
+            if (-not (Test-Path "$coreDir\$f")) { throw "缺少文件: $f" }
+          }
+          Write-Host "已复制 xray.exe / geoip.dat / geosite.dat / wintun.dll / sing-box.exe / mihomo.exe"
+
+          $zipPath = "dist\Mobility.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          # .NET ZipFile 通常比 Compress-Archive 更快
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path $distDir), (Join-Path (Resolve-Path "dist") "Mobility.zip"))
+          $zipInfo = Get-Item $zipPath
+          Write-Host "打包完成: $($zipInfo.Name)  大小: $([math]::Round($zipInfo.Length / 1MB, 2)) MB"
+
+
+      - name: Update README to match current package
+        id: readme
+        shell: pwsh
+        run: |
+          $verTag = "${{ steps.version.outputs.tag }}"
+          if (-not $verTag -or $verTag -eq "v" -or $verTag -eq "v0.0.0") {
+            if (Test-Path "main.py") {
+              $m = Select-String -Path "main.py" -Pattern 'APP_VERSION\s*=\s*"([^"]+)"' | Select-Object -First 1
+              if ($m) { $verTag = "v" + $m.Matches[0].Groups[1].Value }
+            }
+          }
+          if (-not $verTag) { $verTag = "latest" }
+          $lines = @(
+            '<div align="center">',
+            '',
+            '# Mobility',
+            '',
+            '**Windows 便携版 · 多核心代理客户端**',
+            '',
+            '[![Release](https://img.shields.io/github/v/release/Cuarentas/Mobility?style=flat-square)](../../releases)',
+            '[![Downloads](https://img.shields.io/github/downloads/Cuarentas/Mobility/latest/total?style=flat-square)](../../releases/latest)',
+            '[![Stars](https://img.shields.io/github/stars/Cuarentas/Mobility?style=flat-square)](../../stargazers)',
+            '[![Platform](https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square)](#)',
+            '[![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)',
+            '',
+            '解压即用 · Xray / sing-box / Mihomo / Hysteria · 订阅测速 · 系统代理 / TUN',
+            '',
+            '[下载最新版](../../releases/latest) · [提交问题](../../issues/new/choose) · [贡献指南](CONTRIBUTING.md)',
+            '',
+            '</div>',
+            '',
+            '---',
+            '',
+            '## 目录',
+            '',
+            '- [简介](#简介)',
+            '- [功能特性](#功能特性)',
+            '- [内置组件](#内置组件)',
+            '- [快速开始](#快速开始)',
+            '- [免责声明](#免责声明)',
+            '- [Star History](#star-history)',
+            '',
+            '---',
+            '',
+            '## 简介',
+            '',
+            'Mobility 是面向 Windows 的绿色便携代理客户端，目标是在尽量少的配置步骤下完成：',
+            '',
+            '1. 导入订阅 / 节点',
+            '2. 测速并选择可用节点',
+            '3. 一键启动本地代理（系统代理或 TUN）',
+            '',
+            '构建流水线会在打包阶段自动下载并写入 **Xray-core**、**sing-box**、**Mihomo**、**Hysteria** 以及 **geoip / geosite / wintun**，用户无需再单独寻找核心文件。',
+            '',
+            '---',
+            '',
+            '## 功能特性',
+            '',
+            '### 代理与核心',
+            '',
+            '| 能力 | 说明 |',
+            '| --- | --- |',
+            '| 多核心 | Xray / sing-box / Mihomo / Hysteria，可按协议分别指定 |',
+            '| 协议 | VMess、VLESS、Trojan、Shadowsocks、SOCKS、Hysteria2、TUIC 等 |',
+            '| 入站 | 本地 SOCKS / HTTP（端口可配置） |',
+            '| 系统代理 | 启动时写入、停止时还原 Windows 代理设置 |',
+            '| TUN | 系统级流量接管（需管理员权限） |',
+            '| 路由模式 | 规则模式 / 全局模式 / 直连模式 / PAC |',
+            '',
+            '### 订阅与节点',
+            '',
+            '| 能力 | 说明 |',
+            '| --- | --- |',
+            '| 多订阅 | 在线 / 本地 / 单节点 / 收藏分组 |',
+            '| 导入 | 订阅 URL、剪贴板、本地文件、扫码 |',
+            '| 测速 | 全部 / 所选分组，并发可调 |',
+            '| 其它 | 延迟排序、拖拽、备注标签、重复节点询问 |',
+            '',
+            '### 界面与系统',
+            '',
+            '| 能力 | 说明 |',
+            '| --- | --- |',
+            '| 托盘 | 最小化到托盘、快捷启停 |',
+            '| 日志 | 运行日志、过滤、复制/清空、高度可调 |',
+            '| 更新 | 检查软件更新；核心与规则可手动更新 |',
+            '| 主题 | 外观主题、界面字体大小 |',
+            '',
+            '---',
+            '',
+            '## 内置组件',
+            '',
+            '每次 GitHub Actions 构建会从官方 Release 拉取并打入安装包：',
+            '',
+            '| 文件 | 来源与用途 |',
+            '| --- | --- |',
+            '| `core/xray.exe` | [XTLS/Xray-core](https://github.com/XTLS/Xray-core) — 默认协议出站 |',
+            '| `core/sing-box.exe` | [SagerNet/sing-box](https://github.com/SagerNet/sing-box) — TUN / 完整出站 |',
+            '| `core/mihomo.exe` | [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) — Clash Meta 兼容 |',
+            '| `core/hysteria.exe` | [apernet/hysteria](https://github.com/apernet/hysteria) — Hysteria 核心 |',
+            '| `core/geoip.dat` | [v2fly/geoip](https://github.com/v2fly/geoip) — IP 分流数据 |',
+            '| `core/geosite.dat` | [v2fly/domain-list-community](https://github.com/v2fly/domain-list-community) — 域名分流数据 |',
+            '| `core/wintun.dll` | WireGuard 用户态驱动 — Windows TUN |',
+            '',
+            '> 请勿单独移动 `Mobility.exe` 而丢掉 `core` 目录，否则无法启动核心。',
+            '',
+            '---',
+            '',
+            '## 快速开始',
+            '',
+            '1. 从 [Releases](../../releases/latest) 下载 **Mobility.zip** 并解压（保留 `core` 文件夹）',
+            '2. 运行 `Mobility.exe`',
+            '3. 加载订阅或导入节点 → 测速 → 启动',
+            '',
+            '---',
+            '',
+            '## 免责声明',
+            '',
+            '1. 本软件仅供学习、研究与网络技术交流使用，请在符合当地法律法规的前提下使用。',
+            '2. 使用本软件访问任何网站、服务或内容所产生的后果，由用户自行承担。',
+            '3. 作者与贡献者不对因使用或无法使用本软件而导致的任何直接或间接损失负责。',
+            '4. 请勿将本软件用于任何违法、侵权或破坏网络安全的行为。',
+            '5. 继续下载、安装或使用即表示您已阅读并同意本声明。',
+            '',
+            '---',
+            '',
+            '## Star History',
+            '',
+            '[![Star History Chart](https://api.star-history.com/svg?repos=Cuarentas/Mobility&type=Date)](https://star-history.com/#Cuarentas/Mobility&Date)',
+            '',
+            '---',
+            '',
+            '## 构建与发布',
+            '',
+            '本仓库通过 GitHub Actions 自动打包。功能变更请同步维护 `FEATURES.md`。',
+            ''
+          )
+          $readme = ($lines -join "`n") + "`n"
+          $utf8 = New-Object System.Text.UTF8Encoding $false
+          [System.IO.File]::WriteAllText("$pwd\README.md", $readme, $utf8)
+          Write-Host "README detailed style OK ($verTag)"
+
+      - name: Commit updated README
+        if: steps.readme.outputs.readme_changed == 'true'
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          git commit -m "docs: 同步 README 与当前发布包"
+          git push
+        continue-on-error: true
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mobility
+          path: dist/Mobility.zip
+          if-no-files-found: error
+
+      - name: Determine version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 优先用前面「解析版本号」写入的 VERSION（支持留空自动递增）
+          VER="${VERSION:-}"
+          if [ -z "${VER}" ]; then
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              VER="${{ github.event.inputs.version }}"
+            else
+              VER="${GITHUB_REF_NAME}"
+            fi
+          fi
+          VER="$(echo "${VER}" | tr -d '[:space:]')"
+          if [ -z "${VER}" ]; then
+            echo "::error::版本号为空，请填写或检查自动递增步骤"
+            exit 1
+          fi
+          if [[ ! "${VER}" =~ ^v ]]; then
+            VER="v${VER}"
+          fi
+          if [ "${VER}" = "v" ]; then
+            echo "::error::版本号无效（只有 v），请填写完整版本如 v0.20.5"
+            exit 1
+          fi
+          echo "tag=${VER}" >> "$GITHUB_OUTPUT"
+          echo "VERSION=${VER}" >> "$GITHUB_ENV"
+          echo "使用版本号: ${VER}"
+
+
+      - name: Normalize README badges (single row only)
+        shell: pwsh
+        run: |
+          Write-Host "Skip destructive README rewrite; content already generated from FEATURES"
+          if (Test-Path "README.md") {
+            $txt = [System.IO.File]::ReadAllText((Resolve-Path "README.md").Path)
+            if ($txt -notmatch "Hysteria") {
+              Write-Host "WARN: README missing Hysteria mention"
+            } else {
+              Write-Host "README contains Hysteria OK"
+            }
+          }
+
+      - name: Commit README version badge
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          $pending = git status --porcelain README.md
+          if ($pending) {
+            git commit -m "docs: normalize README badges (single row)"
+            git push
+          } else {
+            Write-Host "README unchanged"
+          }
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Mobility ${{ steps.version.outputs.tag }}
+          files: dist/Mobility.zip
+          fail_on_unmatched_files: true
+          generate_release_notes: false
+          draft: false
+          prerelease: ${{ github.event.inputs.prerelease || false }}
+          body: |
+            ## Mobility ${{ steps.version.outputs.tag }}
+
+            **Windows 便携版 · 多核心代理客户端**
+
+            解压即用 · Xray / sing-box / Mihomo / Hysteria · 订阅测速 · 系统代理 / TUN
+
+            ### 本版本亮点
+
+            - 零依赖运行：PyInstaller 绿色包，无需安装 Python
+            - 四核心内置：Xray-core、sing-box、Mihomo、Hysteria（构建时写入 core/）
+            - 路由数据齐全：geoip.dat、geosite.dat、wintun.dll（TUN）
+            - 按协议映射核心：VMess / VLESS / Trojan / SS 等可分别指定
+            - 订阅与节点：多订阅、测速筛选、连通性、扫码与二维码
+            - 系统集成：系统代理、托盘、热键、开机自启、主题与字体
+
+            ### 下载与安装
+
+            1. 下载下方 **Mobility.zip**
+            2. 解压到任意目录（必须保留 `core` 文件夹）
+            3. 运行 `Mobility.exe`
+            4. 加载订阅或导入节点 → 测速 → 启动
+
+            > TUN 请以管理员身份运行。若杀软误报，请将整个目录加入白名单。
+
+            ### 包内核心与数据
+
+            | 文件 | 说明 |
+            | --- | --- |
+            | `core/xray.exe` | Xray-core 协议出站 |
+            | `core/sing-box.exe` | sing-box（TUN / 完整出站） |
+            | `core/mihomo.exe` | Mihomo（Clash Meta 兼容） |
+            | `core/geoip.dat` | IP 分流数据 |
+            | `core/geosite.dat` | 域名分流数据 |
+            | `core/wintun.dll` | Windows TUN 驱动 |
+
+            标题栏会显示软件版本与当前选用核心的版本（随节点协议映射变化）。
+
+            ### 系统要求
+
+            - Windows 10 / 11（64 位）
+            - TUN：管理员权限
+
+            ### 文档与反馈
+
+            - 完整说明见仓库 README
+            - 问题反馈：Issues
+            - 参与开发：CONTRIBUTING.md
+
+            ---
+
+            *Enjoy the freedom of the network.*
