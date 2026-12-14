@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.68"
+APP_VERSION = "0.29.69"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2030,16 +2030,16 @@ class App(ctk.CTk):
             sh = int(self.winfo_screenheight() or 768)
         except Exception:
             sw, sh = 1366, 768
-        # 笔记本友好：按屏幕比例自适应，避免超出可见区域
-        win_w = max(760, min(980, int(sw * 0.70)))
-        win_h = max(560, min(700, int(sh * 0.78)))
-        if sh <= 800:
-            win_h = min(win_h, max(520, int(sh * 0.88)))
-        if sw <= 1366:
-            win_w = min(win_w, max(760, int(sw * 0.78)))
+        # 默认窗口保证工具栏完整可见；允许放大，禁止缩到控件被裁切
+        win_w = 960
+        win_h = 680
+        if sw < 1000:
+            win_w = max(900, min(960, sw - 40))
+        if sh < 740:
+            win_h = max(620, min(680, sh - 60))
         self.geometry("%dx%d" % (win_w, win_h))
         self.resizable(True, True)
-        self.minsize(min(720, win_w), min(520, win_h))
+        self.minsize(900, 620)
         self._ui_screen = (sw, sh)
 
         self.base_dir = get_base_dir()
@@ -2308,7 +2308,7 @@ class App(ctk.CTk):
         self.import_menu_btn = _ico_btn(getattr(self, "_ico_import", None), "导", self.open_import_menu)
         self.test_group_btn = _ico_btn(getattr(self, "_ico_test_group", None), "Z", self.test_current_group_thread)
         self.test_all_btn = _ico_btn(getattr(self, "_ico_test_all", None), "R", self.test_all_thread)
-        self.start_btn = _ico_btn(getattr(self, "_ico_start", None), ">", self.start_proxy_thread)
+        self.start_btn = _ico_btn(getattr(self, "_ico_start", None), ">", lambda: self.start_proxy_thread(from_user=True))
         self.stop_btn = _ico_btn(getattr(self, "_ico_stop", None), "S", self.stop_proxy, stop=True)
         try:
             self.after(300, self._update_run_button_visual)
@@ -10034,6 +10034,14 @@ class App(ctk.CTk):
         except Exception:
             pass
         self._active_test_group = g
+        # 虚拟分组「所有」：直接测全部
+        g_plain = (g or "").replace("在线：", "").replace("在线:", "").replace("本地：", "").replace("本地:", "").strip()
+        g_plain = g_plain.split("(")[0].strip()
+        if g in ("所有", "全部", "All", "all") or g_plain == "所有":
+            cnt = sum(1 for n in self.nodes if isinstance(n, dict))
+            self.log("开始测速所选分组：所有（%d 个节点）" % cnt)
+            Thread(target=lambda: self.test_all(only_filtered=False, only_group="所有"), daemon=True).start()
+            return
         cnt = 0
         for n in self.nodes:
             if not isinstance(n, dict):
@@ -10792,10 +10800,9 @@ class App(ctk.CTk):
                 so = ss.setdefault("sockopt", {})
                 so["tcpNoDelay"] = True
                 so["tcpKeepAliveIdle"] = 30
-                # 启用 mux 提升多路复用吞吐（对标 v2rayN 常见配置）
-                proto = str((ob.get("protocol") or "")).lower()
-                if proto in ("vmess", "vless", "trojan", "shadowsocks", "socks"):
-                    ob["mux"] = {"enabled": True, "concurrency": 8}
+                # Mux 在部分 CDN/Trojan/VLESS 上会导致 503/断流，默认关闭（与 v2rayN 常见稳妥配置一致）
+                if isinstance(ob, dict):
+                    ob["mux"] = {"enabled": False}
         except Exception:
             pass
         if dns_servers:
@@ -11141,10 +11148,15 @@ class App(ctk.CTk):
         return False
 
     def _kill_our_core_processes(self, ports=None):
-        """只结束本软件目录下的核心进程，绝不全局 taskkill /IM xray.exe。"""
+        """只结束本软件持有的核心进程句柄，不做全局 taskkill / wmic（避免卡顿与误杀 v2rayN）。"""
         for attr in ("xray_process", "singbox_process", "mihomo_process", "hysteria_process"):
             proc = getattr(self, attr, None)
             if proc is not None:
+                try:
+                    if proc.poll() is None:
+                        proc.terminate()
+                except Exception:
+                    pass
                 try:
                     if proc.poll() is None:
                         proc.kill()
@@ -11154,45 +11166,8 @@ class App(ctk.CTk):
                     setattr(self, attr, None)
                 except Exception:
                     pass
-        if sys.platform != "win32":
-            return
-        try:
-            flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-        except Exception:
-            flags = 0
-        if ports is None:
-            try:
-                ports = [int(self.get_ports()[0]), int(self.get_ports()[1])]
-            except Exception:
-                ports = [10808, 10809]
-        pids = set()
-        try:
-            out = subprocess.check_output(
-                ["netstat", "-ano", "-p", "tcp"],
-                creationflags=flags, text=True, errors="ignore", timeout=3,
-            )
-            for line in (out or "").splitlines():
-                ls = line.strip()
-                up = ls.upper()
-                if "LISTENING" not in up and "侦听" not in ls:
-                    continue
-                for port in ports:
-                    if (":%s" % port) in ls:
-                        parts = ls.split()
-                        if parts and parts[-1].isdigit() and int(parts[-1]) > 4:
-                            pids.add(int(parts[-1]))
-        except Exception:
-            pass
-        for pid in pids:
-            try:
-                if self._pid_is_our_core(pid):
-                    subprocess.run(
-                        ["taskkill", "/F", "/PID", str(pid)],
-                        capture_output=True, creationflags=flags, timeout=2,
-                    )
-            except Exception:
-                pass
 
+    
     def kill_stale_core_processes(self):
         """结束后台由本软件拉起的核心。"""
         try:
@@ -13548,24 +13523,28 @@ class App(ctk.CTk):
         if self.is_running:
             self.log("代理已在运行中，请先停止；或回车确认新节点以自动切换")
             return
-        # 卡住标志：超过 3s 自动解除，避免要点两次
+        # 卡住标志：超过 2s 自动解除
         import time as _tnow
         now = _tnow.time()
         if getattr(self, "_starting", False):
             t0 = float(getattr(self, "_starting_ts", 0) or 0)
-            if t0 and now - t0 < 3:
+            if t0 and now - t0 < 2:
                 self.log("正在启动，请稍候…")
                 return
             self._starting = False
         if getattr(self, "_restarting", False):
             t0 = float(getattr(self, "_restarting_ts", 0) or 0)
-            if t0 and now - t0 < 3 and getattr(self, "is_running", False):
+            if t0 and now - t0 < 2 and getattr(self, "is_running", False):
                 self.log("正在切换，请稍候…")
                 return
             self._restarting = False
         self._halt_actions = False
         self._starting = True
         self._starting_ts = now
+        try:
+            self.log("正在启动代理…")
+        except Exception:
+            pass
         def _run():
             try:
                 self.start_proxy()
@@ -13595,9 +13574,11 @@ class App(ctk.CTk):
             pass
         prefer_sp, prefer_hp = 10808, 10809
         try:
-            if not getattr(self, "_user_ports_locked", False):
+            # 若本会话已因占用切到 20808/20809，换节点时保持，直到停止/退出
+            if getattr(self, "_ports_temporarily_switched", False) and not getattr(self, "_user_ports_locked", False):
+                self._apply_listen_ports(20808, 20809)
+            elif not getattr(self, "_user_ports_locked", False):
                 self._apply_listen_ports(prefer_sp, prefer_hp)
-                self._ports_temporarily_switched = False
                 if self._port_is_busy(prefer_sp) or self._port_is_busy(prefer_hp):
                     try:
                         self._kill_our_core_processes(ports=[prefer_sp, prefer_hp])
@@ -13609,7 +13590,7 @@ class App(ctk.CTk):
                     except Exception:
                         pass
                     if self._port_is_busy(prefer_sp) or self._port_is_busy(prefer_hp):
-                        self.log("警告：10808/10809 仍被占用，尝试临时端口 20808/20809…")
+                        self.log("警告：10808/10809 仍被占用，改用 20808/20809（本会话保持）")
                         alt_sp, alt_hp = 20808, 20809
                         if (not self._port_is_busy(alt_sp)) and (not self._port_is_busy(alt_hp)):
                             self._apply_listen_ports(alt_sp, alt_hp)
@@ -13617,6 +13598,8 @@ class App(ctk.CTk):
                             self.log("已临时使用 SOCKS %s / HTTP %s" % (alt_sp, alt_hp))
                         else:
                             self.log("临时端口也被占用，请关闭其它代理软件后重试")
+                else:
+                    self._ports_temporarily_switched = False
         except Exception:
             pass
 
@@ -14199,6 +14182,16 @@ class App(ctk.CTk):
             self._starting_ts = 0
             self._restarting = False
             self._restarting_ts = 0
+            # 停止后允许下次启动重新争用 10808/10809
+            try:
+                if getattr(self, "_ports_temporarily_switched", False):
+                    self._ports_temporarily_switched = False
+                    try:
+                        self._apply_listen_ports(10808, 10809)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
             self._failover_tried = set()
             # 取消已排队的 after 回调（探测/故障转移）
             self._manual_node_lock = True  # 停止后禁止自动切换直到用户再操作
