@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.69"
+APP_VERSION = "0.29.70"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -10403,8 +10403,10 @@ class App(ctk.CTk):
             prefer_g = ""
         else:
             prefer_g = (getattr(self, "_last_tested_group", None) or "").strip()
-            if not prefer_g:
-                # 仅当明确测过某组时才限制；否则不跨组限制
+            # 「所有」虚拟分组：按全部节点选最低延迟
+            pg = prefer_g.replace("在线：", "").replace("在线:", "").replace("本地：", "").replace("本地:", "").strip()
+            pg = pg.split("(")[0].strip()
+            if prefer_g in ("所有", "全部", "All", "all") or pg == "所有":
                 prefer_g = ""
 
         def _gnorm(g):
@@ -13576,6 +13578,7 @@ class App(ctk.CTk):
         try:
             # 若本会话已因占用切到 20808/20809，换节点时保持，直到停止/退出
             if getattr(self, "_ports_temporarily_switched", False) and not getattr(self, "_user_ports_locked", False):
+                # 本会话已锁定临时端口，换节点/重启核心不再探测 10808
                 self._apply_listen_ports(20808, 20809)
             elif not getattr(self, "_user_ports_locked", False):
                 self._apply_listen_ports(prefer_sp, prefer_hp)
@@ -14182,9 +14185,9 @@ class App(ctk.CTk):
             self._starting_ts = 0
             self._restarting = False
             self._restarting_ts = 0
-            # 停止后允许下次启动重新争用 10808/10809
+            # 仅「真正停止」时恢复默认端口；热切换节点不得清掉本会话临时端口
             try:
-                if getattr(self, "_ports_temporarily_switched", False):
+                if restore_sysproxy and getattr(self, "_ports_temporarily_switched", False):
                     self._ports_temporarily_switched = False
                     try:
                         self._apply_listen_ports(10808, 10809)
