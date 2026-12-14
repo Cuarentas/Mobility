@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.66"
+APP_VERSION = "0.29.67"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -3673,6 +3673,96 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
+
+    def edit_group_dialog(self, group_name: str):
+        """分组编辑（对齐 v2rayN 常用项：别名/URL/自动更新）。"""
+        gname = (group_name or "").strip()
+        if not gname or gname == "所有":
+            return
+        meta = dict(getattr(self, "_group_meta", None) or {})
+        info = dict(meta.get(gname) or {})
+        # 尝试从已知订阅 URL 推断
+        url0 = str(info.get("url") or getattr(self, "subscription_url", "") or "")
+        hours0 = str(info.get("hours") if info.get("hours") is not None else getattr(self, "_custom_refresh_hours", 0) or 0)
+        win = ctk.CTkToplevel(self)
+        win.title("订阅分组设置")
+        win.geometry("520x360")
+        try:
+            win.transient(self)
+            win.grab_set()
+        except Exception:
+            pass
+        pad = {"padx": 12, "pady": 6}
+        ctk.CTkLabel(win, text="别名", anchor="w").pack(fill="x", **pad)
+        ent_name = ctk.CTkEntry(win)
+        ent_name.pack(fill="x", padx=12)
+        ent_name.insert(0, gname)
+        ctk.CTkLabel(win, text="订阅地址 (Url)", anchor="w").pack(fill="x", **pad)
+        ent_url = ctk.CTkEntry(win)
+        ent_url.pack(fill="x", padx=12)
+        if url0:
+            ent_url.insert(0, url0)
+        ctk.CTkLabel(win, text="自动更新间隔（小时，0=不自动更新）", anchor="w").pack(fill="x", **pad)
+        ent_hours = ctk.CTkEntry(win)
+        ent_hours.pack(fill="x", padx=12)
+        ent_hours.insert(0, str(hours0))
+        ctk.CTkLabel(win, text="备注", anchor="w").pack(fill="x", **pad)
+        ent_remark = ctk.CTkEntry(win)
+        ent_remark.pack(fill="x", padx=12)
+        if info.get("remark"):
+            ent_remark.insert(0, str(info.get("remark")))
+
+        def _save():
+            new_name = (ent_name.get() or "").strip() or gname
+            url = (ent_url.get() or "").strip()
+            try:
+                hours = float((ent_hours.get() or "0").strip() or 0)
+            except Exception:
+                hours = 0
+            remark = (ent_remark.get() or "").strip()
+            if new_name != gname:
+                try:
+                    self.rename_node_group_dialog(preset=gname)
+                    # 若用户改了名，直接批量改
+                    for n in (self.nodes or []):
+                        if isinstance(n, dict) and (n.get("_group") or n.get("group") or "") == gname:
+                            n["_group"] = new_name
+                            n["group"] = new_name
+                except Exception:
+                    for n in (self.nodes or []):
+                        if isinstance(n, dict) and (n.get("_group") or n.get("group") or "") == gname:
+                            n["_group"] = new_name
+                            n["group"] = new_name
+            meta = dict(getattr(self, "_group_meta", None) or {})
+            if gname in meta and new_name != gname:
+                meta.pop(gname, None)
+            meta[new_name] = {"url": url, "hours": hours, "remark": remark}
+            self._group_meta = meta
+            if url:
+                self.subscription_url = url
+            try:
+                self._custom_refresh_hours = hours
+            except Exception:
+                pass
+            try:
+                self.save_settings()
+            except Exception:
+                pass
+            try:
+                self.refresh_node_list(keep_selection=False)
+            except Exception:
+                pass
+            self.log("操作：已保存分组设置「%s」" % new_name)
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        bf = ctk.CTkFrame(win, fg_color="transparent")
+        bf.pack(fill="x", pady=12, padx=12)
+        ctk.CTkButton(bf, text="确定", width=100, command=_save).pack(side="right", padx=6)
+        ctk.CTkButton(bf, text="取消", width=100, command=win.destroy).pack(side="right", padx=6)
+
     def open_group_context_menu(self, group_name: str, anchor_widget=None):
         """分组栏右键：编辑/删除/订阅更新（对齐 v2rayN 常用项）。"""
         gname = (group_name or "").strip()
@@ -3688,7 +3778,8 @@ class App(ctk.CTk):
         else:
             sub_label = "订阅更新间隔…"
         actions = [
-            ("编辑（重命名）", lambda n=gname: self.rename_node_group_dialog(preset=n)),
+            ("编辑分组…", lambda n=gname: self.edit_group_dialog(n)),
+            ("重命名", lambda n=gname: self.rename_node_group_dialog(preset=n)),
             (sub_label, self._dialog_custom_refresh_hours),
             ("删除此分组", lambda n=gname: self._delete_group_nodes(n)),
         ]
@@ -9918,7 +10009,7 @@ class App(ctk.CTk):
         if not self.nodes:
             self.log("请先加载节点")
             return
-        g = (getattr(self, "_active_test_group", None) or "").strip()
+        g = (getattr(self, "_active_test_group", None) or getattr(self, "_selected_group_view", None) or "").strip()
         if not g:
             node = getattr(self, "current_node", None) or getattr(self, "_pending_node", None)
             if not node:
@@ -9994,22 +10085,27 @@ class App(ctk.CTk):
 
         if only_group:
             g0 = str(only_group).strip()
-            try:
-                g0n = normalize_group_name(g0, local=g0.startswith("本地")) or g0
-            except Exception:
-                g0n = g0
-            def _gmatch(n):
-                gg = ((n.get("_group") or n.get("group") or "").strip() or "未分组")
-                if gg == g0 or gg == g0n:
-                    return True
+            # 虚拟分组「所有」：测全部节点
+            if g0 in ("所有", "全部", "All", "all"):
+                self._last_tested_group = "所有"
+                self.log("测速全部分组节点：%s 个" % len(targets))
+            else:
                 try:
-                    ggn = normalize_group_name(gg, local=gg.startswith("本地")) or gg
+                    g0n = normalize_group_name(g0, local=g0.startswith("本地")) or g0
                 except Exception:
-                    ggn = gg
-                return ggn == g0 or ggn == g0n
-            targets = [(i, n) for i, n in targets if _gmatch(n)]
-            self._last_tested_group = g0n
-            self.log("仅测速当前分组：%s（%s 个）" % (g0n, len(targets)))
+                    g0n = g0
+                def _gmatch(n):
+                    gg = ((n.get("_group") or n.get("group") or "").strip() or "未分组")
+                    if gg == g0 or gg == g0n:
+                        return True
+                    try:
+                        ggn = normalize_group_name(gg, local=gg.startswith("本地")) or gg
+                    except Exception:
+                        ggn = gg
+                    return ggn == g0 or ggn == g0n
+                targets = [(i, n) for i, n in targets if _gmatch(n)]
+                self._last_tested_group = g0n
+                self.log("仅测速当前分组：%s（%s 个）" % (g0n, len(targets)))
         else:
             self._last_tested_group = None
 
@@ -10690,9 +10786,10 @@ class App(ctk.CTk):
                 so = ss.setdefault("sockopt", {})
                 so["tcpNoDelay"] = True
                 so["tcpKeepAliveIdle"] = 30
-                # mux 对视频/大流量常更慢，强制关闭
-                if "mux" in ob:
-                    ob["mux"] = {"enabled": False}
+                # 启用 mux 提升多路复用吞吐（对标 v2rayN 常见配置）
+                proto = str((ob.get("protocol") or "")).lower()
+                if proto in ("vmess", "vless", "trojan", "shadowsocks", "socks"):
+                    ob["mux"] = {"enabled": True, "concurrency": 8}
         except Exception:
             pass
         if dns_servers:
@@ -12713,6 +12810,11 @@ class App(ctk.CTk):
         try:
             # 标记重启中，防止重复点启动
             self._restarting = True
+            try:
+                import time as _t
+                self._restarting_ts = _t.time()
+            except Exception:
+                self._restarting_ts = 0
             old_core = getattr(self, "proxy_core", "") or ""
             try:
                 self.stop_proxy(restore_sysproxy=False)
@@ -13429,16 +13531,30 @@ class App(ctk.CTk):
         if self.is_running:
             self.log("代理已在运行中，请先停止；或回车确认新节点以自动切换")
             return
-        if getattr(self, "_restarting", False) or getattr(self, "_starting", False):
-            self.log("正在启动/切换，请稍候…")
-            return
+        # 卡住标志自动解除：超过 8s 视为异常残留
+        import time as _tnow
+        now = _tnow.time()
+        if getattr(self, "_starting", False):
+            t0 = float(getattr(self, "_starting_ts", 0) or 0)
+            if t0 and now - t0 < 8:
+                self.log("正在启动，请稍候…")
+                return
+            self._starting = False
+        if getattr(self, "_restarting", False):
+            t0 = float(getattr(self, "_restarting_ts", 0) or 0)
+            if t0 and now - t0 < 8 and getattr(self, "is_running", False):
+                self.log("正在切换，请稍候…")
+                return
+            self._restarting = False
         self._halt_actions = False
         self._starting = True
+        self._starting_ts = now
         def _run():
             try:
                 self.start_proxy()
             finally:
                 self._starting = False
+                self._starting_ts = 0
                 try:
                     self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
                 except Exception:
@@ -14116,7 +14232,9 @@ class App(ctk.CTk):
             self._failover_running = False
             self._switching_node = False
             self._starting = False
+            self._starting_ts = 0
             self._restarting = False
+            self._restarting_ts = 0
             self._failover_tried = set()
             # 取消已排队的 after 回调（探测/故障转移）
             self._manual_node_lock = True  # 停止后禁止自动切换直到用户再操作
