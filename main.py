@@ -73,7 +73,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.70"
+APP_VERSION = "0.29.71"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1633,12 +1633,10 @@ def tcp_ping(host: str, port: int, timeout: float = TEST_TIMEOUT) -> int | None:
 
 
 def build_ws_settings(node: dict, sni: str = "") -> dict:
-    """WebSocket 配置。
+    """WebSocket 配置（对齐 v2rayN / Xray）。
 
-    对 Cloudflare 类节点（path 含 ?ed=）：
-    - 保留完整 path（含 query），交由 Xray 自行解析 early data
-    - 只写独立 host 字段（Xray 26 推荐），避免 headers.Host 与 host 冲突
-    - 不再重复写 maxEarlyData，防止 path 被裁成 /
+    path 含 ?ed=2048 时：拆成 path + maxEarlyData + earlyDataHeaderName，
+    避免部分核心把带 query 的 path 匹配失败导致 503。
     """
     host_header = (node.get("host") or sni or node.get("sni") or "").strip()
     path = (node.get("path") or "/").strip() or "/"
@@ -1648,28 +1646,30 @@ def build_ws_settings(node: dict, sni: str = "") -> dict:
         pass
     if not path.startswith("/"):
         path = "/" + path
-    has_ed_in_path = bool(re.search(r"[?&]ed=\d+", path))
     max_early = 0
-    if not has_ed_in_path:
+    try:
+        m_ed = re.search(r"[?&]ed=(\d+)", path)
+        if m_ed:
+            max_early = int(m_ed.group(1))
+            # 去掉 query，只保留纯 path
+            path = path.split("?", 1)[0] or "/"
+    except Exception:
+        pass
+    if max_early <= 0:
         try:
-            m_ed = re.search(r"[?&]ed=(\d+)", path)
-            if m_ed:
-                max_early = int(m_ed.group(1))
+            max_early = int(node.get("maxEarlyData") or node.get("ed") or 0)
         except Exception:
-            pass
-        if max_early <= 0:
-            try:
-                max_early = int(node.get("maxEarlyData") or node.get("ed") or 0)
-            except Exception:
-                max_early = 0
+            max_early = 0
     ws = {"path": path}
     if host_header:
-        # Xray 26：只用独立 host，避免 headers.Host 弃用警告与冲突
         ws["host"] = host_header
-    if max_early > 0 and not has_ed_in_path:
+        # 兼容部分旧配置仍读 headers.Host
+        ws["headers"] = {"Host": host_header}
+    if max_early > 0:
         ws["maxEarlyData"] = max_early
         ws["earlyDataHeaderName"] = "Sec-WebSocket-Protocol"
     return ws
+
 
 
 def build_outbound(node: dict) -> dict:
@@ -1721,8 +1721,6 @@ def build_outbound(node: dict) -> dict:
                 tls_set["alpn"] = [x.strip() for x in alpn.split(",") if x.strip()]
             elif isinstance(alpn, list) and alpn:
                 tls_set["alpn"] = list(alpn)
-            elif network == "ws":
-                tls_set["alpn"] = ["http/1.1"]
             stream["tlsSettings"] = tls_set
         if network == "ws":
             stream["wsSettings"] = build_ws_settings(node, sni)
@@ -1805,6 +1803,9 @@ def build_outbound(node: dict) -> dict:
                 security = "tls"
             else:
                 security = "none"
+        # tls 字段优先
+        if str(node.get("tls") or "").lower() in ("tls", "true", "1") and security in ("none", "", "0", "false"):
+            security = "tls"
 
         sni = (node.get("sni") or node.get("host") or node.get("address") or "")
         fp = str(node.get("fp") or "").strip().lower()
@@ -1812,6 +1813,8 @@ def build_outbound(node: dict) -> dict:
             fp = ""
         _fp_ok = ("chrome", "firefox", "safari", "edge", "ios", "android", "360", "qq", "random", "randomized")
         if fp and fp not in _fp_ok:
+            fp = "chrome"
+        if not fp and security == "tls" and network in ("ws", "grpc", "httpupgrade", "xhttp"):
             fp = "chrome"
 
         if security == "tls":
@@ -1911,8 +1914,9 @@ def build_outbound(node: dict) -> dict:
             network = "ws"
         sni = (node.get("sni") or node.get("host") or node.get("address") or "")
         fp = str(node.get("fp") or "").strip()
-        if fp in ("none", "0"):
-            fp = ""
+        if fp in ("none", "0", ""):
+            # CDN / WS 节点无 fp 时默认 chrome（与 v2rayN 常见默认一致）
+            fp = "chrome" if network == "ws" else ""
         stream = {
             "network": network,
             "security": "tls",
@@ -1920,6 +1924,13 @@ def build_outbound(node: dict) -> dict:
         }
         if fp:
             stream["tlsSettings"]["fingerprint"] = fp
+        # 仅当节点显式带 alpn 时写入，避免强制 http/1.1 导致部分节点 503
+        alpn = node.get("alpn")
+        if alpn:
+            if isinstance(alpn, str) and alpn.strip():
+                stream["tlsSettings"]["alpn"] = [x.strip() for x in alpn.split(",") if x.strip()]
+            elif isinstance(alpn, list) and alpn:
+                stream["tlsSettings"]["alpn"] = list(alpn)
         if network == "ws":
             stream["wsSettings"] = build_ws_settings(node, sni)
         try:
@@ -2862,7 +2873,7 @@ class App(ctk.CTk):
                     pass
 
             menu.add_command(label=("取消收藏" if is_fav else "收藏"), command=_toggle)
-            menu.add_command(label="查看节点信息", command=lambda: self.show_node_info_dialog(node))
+            menu.add_command(label="编辑节点", command=lambda: self.show_node_info_dialog(node))
             # 合并到其它分组
             try:
                 cur_g = (node.get("_group") or node.get("group") or "").strip()
@@ -2925,41 +2936,122 @@ class App(ctk.CTk):
             pass
 
     def show_node_info_dialog(self, node):
-        """右键查看节点详情。"""
+        """查看/编辑节点（对齐 v2rayN 常用字段）。"""
         if not isinstance(node, dict):
             return
-        win = ctk.CTkToplevel(self)
-        win.title("节点信息")
-        win.geometry("480x420")
+        # 使用列表中的同一对象，保存后直接生效
         try:
-            win.transient(self)
+            live = self.resolve_live_node(node) if hasattr(self, "resolve_live_node") else None
+            if live is not None:
+                node = live
         except Exception:
             pass
-        box = ctk.CTkTextbox(win, font=("Consolas", 12))
-        box.pack(fill="both", expand=True, padx=12, pady=12)
-        keys = [
-            ("名称", "name"), ("协议", "protocol"), ("地址", "address"), ("端口", "port"),
-            ("用户名", "user"), ("用户名", "username"), ("密码", "password"), ("UUID", "uuid"),
-            ("加密", "encryption"),
-            ("传输", "network"), ("安全", "security"), ("TLS", "tls"),
-            ("SNI", "sni"), ("Host", "host"),
-            ("路径", "path"), ("指纹", "fp"), ("flow", "flow"), ("pbk", "pbk"), ("sid", "sid"),
-            ("分组", "_group"), ("延迟", "latency"), ("原始链接", "raw"),
-        ]
-        lines = []
-        for label, k in keys:
-            v = node.get(k)
-            if v is None or v == "":
-                if k == "uuid":
-                    v = node.get("password") or node.get("id")
-                if v is None or v == "":
-                    continue
-            lines.append("%s: %s" % (label, v))
-        if not lines:
-            lines = [str(node)]
-        box.insert("1.0", chr(10).join(lines))
-        box.configure(state="disabled")
-        ctk.CTkButton(win, text="关闭", width=80, command=win.destroy).pack(pady=(0, 12))
+        win = ctk.CTkToplevel(self)
+        win.title("编辑节点")
+        win.geometry("520x560")
+        try:
+            win.transient(self)
+            win.grab_set()
+        except Exception:
+            pass
+        form = ctk.CTkScrollableFrame(win)
+        form.pack(fill="both", expand=True, padx=10, pady=8)
+        fields = {}
+        proto = (node.get("protocol") or "").lower()
+
+        def row(label, key, value=None):
+            ctk.CTkLabel(form, text=label, anchor="w").pack(fill="x", padx=4, pady=(6, 0))
+            ent = ctk.CTkEntry(form)
+            ent.pack(fill="x", padx=4)
+            val = value if value is not None else node.get(key, "")
+            if val is None:
+                val = ""
+            ent.insert(0, str(val))
+            fields[key] = ent
+            return ent
+
+        row("别名", "name", node.get("name") or node.get("_label") or "")
+        row("协议", "protocol", proto)
+        row("地址", "address", node.get("address") or "")
+        row("端口", "port", node.get("port") or "")
+        if proto in ("vless", "vmess"):
+            row("UUID", "uuid", node.get("uuid") or node.get("id") or "")
+        if proto == "trojan":
+            row("密码", "password", node.get("password") or "")
+        if proto == "vmess":
+            row("加密", "security", node.get("security") or "auto")
+            row("alterId", "alterId", node.get("alterId") or 0)
+        if proto == "vless":
+            row("流控 flow", "flow", node.get("flow") or "")
+            row("加密", "encryption", node.get("encryption") or "none")
+        row("传输 network", "network", node.get("network") or node.get("type") or "tcp")
+        row("Host", "host", node.get("host") or "")
+        row("路径 path", "path", node.get("path") or "")
+        row("安全 security/tls", "security", node.get("security") or node.get("tls") or "")
+        row("SNI", "sni", node.get("sni") or "")
+        row("Fingerprint", "fp", node.get("fp") or "")
+        row("ALPN", "alpn", node.get("alpn") or "")
+        if node.get("pbk") or proto == "vless":
+            row("Reality pbk", "pbk", node.get("pbk") or "")
+            row("Reality sid", "sid", node.get("sid") or "")
+        if proto in ("shadowsocks", "ss"):
+            row("方法 method", "method", node.get("method") or "")
+            row("密码", "password", node.get("password") or "")
+        if proto in ("socks", "socks5"):
+            row("用户名", "username", node.get("username") or node.get("user") or "")
+            row("密码", "password", node.get("password") or "")
+
+        tip = ctk.CTkLabel(win, text="保存后写入当前节点；若代理运行中将热切换以应用", text_color="gray")
+        tip.pack(fill="x", padx=12)
+
+        def _save():
+            try:
+                for k, ent in fields.items():
+                    val = (ent.get() or "").strip()
+                    if k == "port":
+                        try:
+                            node["port"] = int(val)
+                        except Exception:
+                            node["port"] = val
+                    elif k == "alterId":
+                        try:
+                            node["alterId"] = int(val or 0)
+                        except Exception:
+                            node["alterId"] = 0
+                    elif k == "protocol":
+                        node["protocol"] = val.lower()
+                    elif k == "security":
+                        node["security"] = val
+                        if val.lower() == "tls":
+                            node["tls"] = "tls"
+                    else:
+                        node[k] = val
+                if node.get("name"):
+                    node["_label"] = node.get("name")
+                try:
+                    self.save_settings()
+                except Exception:
+                    pass
+                try:
+                    self.refresh_node_list(keep_selection=True, resort=False)
+                except Exception:
+                    pass
+                self.log("操作：已保存节点 %s" % (node.get("name") or ""))
+                # 运行中则热切换应用
+                if getattr(self, "is_running", False) and node is getattr(self, "current_node", None):
+                    try:
+                        self.switch_to_node(node, reason="编辑节点", keep_proxy=True)
+                    except Exception:
+                        pass
+                win.destroy()
+            except Exception as e:
+                self.log("保存节点失败：%s" % e)
+
+        bf = ctk.CTkFrame(win, fg_color="transparent")
+        bf.pack(fill="x", pady=8, padx=12)
+        ctk.CTkButton(bf, text="保存", width=100, command=_save).pack(side="right", padx=6)
+        ctk.CTkButton(bf, text="取消", width=100, command=win.destroy).pack(side="right", padx=6)
+
 
     def on_node_button_click(self, node, btn):
         """左键预选节点：只改高亮，不整表刷新（避免卡顿）。"""
@@ -12110,10 +12202,20 @@ class App(ctk.CTk):
             proxy["password"] = node.get("password") or ""
             proxy["sni"] = node.get("sni") or node.get("host") or server
             proxy["skip-cert-verify"] = True
+            proxy["udp"] = True
+            fp = (node.get("fp") or "").strip()
+            if not fp or fp in ("none", "0"):
+                fp = "chrome"
+            proxy["client-fingerprint"] = fp
             if network == "ws":
                 proxy["network"] = "ws"
+                path = node.get("path") or "/"
+                try:
+                    path = urllib.parse.unquote(str(path))
+                except Exception:
+                    path = str(path or "/")
                 proxy["ws-opts"] = {
-                    "path": node.get("path") or "/",
+                    "path": path,
                     "headers": {"Host": node.get("host") or node.get("sni") or server},
                 }
             elif network == "grpc":
@@ -12142,13 +12244,18 @@ class App(ctk.CTk):
             proxy["type"] = "vless"
             proxy["uuid"] = node.get("uuid") or ""
             proxy["flow"] = node.get("flow") or ""
+            proxy["udp"] = True
             sec = (node.get("security") or "").lower()
-            if sec in ("tls", "reality"):
+            if str(node.get("tls") or "").lower() in ("tls", "true", "1"):
+                sec = sec if sec in ("tls", "reality") else "tls"
+            if sec in ("tls", "reality") or node.get("pbk"):
                 proxy["tls"] = True
                 proxy["servername"] = node.get("sni") or node.get("host") or server
                 proxy["skip-cert-verify"] = True
-                if node.get("fp"):
-                    proxy["client-fingerprint"] = node.get("fp")
+                fp = (node.get("fp") or "").strip()
+                if not fp or fp in ("none", "0"):
+                    fp = "chrome"
+                proxy["client-fingerprint"] = fp
                 if sec == "reality" or node.get("pbk"):
                     proxy["reality-opts"] = {
                         "public-key": node.get("pbk") or "",
@@ -12156,9 +12263,14 @@ class App(ctk.CTk):
                     }
             if network == "ws":
                 proxy["network"] = "ws"
+                path = node.get("path") or "/"
+                try:
+                    path = urllib.parse.unquote(str(path))
+                except Exception:
+                    path = str(path or "/")
                 proxy["ws-opts"] = {
-                    "path": node.get("path") or "/",
-                    "headers": {"Host": node.get("host") or server},
+                    "path": path,
+                    "headers": {"Host": node.get("host") or node.get("sni") or server},
                 }
             elif network == "grpc":
                 proxy["network"] = "grpc"
