@@ -3,6 +3,7 @@ import subprocess
 import sys
 import os
 import json
+import uuid
 import re
 import base64
 import urllib.parse
@@ -73,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.71"
+APP_VERSION = "0.29.72"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2936,98 +2937,184 @@ class App(ctk.CTk):
             pass
 
     def show_node_info_dialog(self, node):
-        """查看/编辑节点（对齐 v2rayN 常用字段）。"""
+        """编辑节点：布局与字段对齐 v2rayN 常用项。"""
         if not isinstance(node, dict):
             return
-        # 使用列表中的同一对象，保存后直接生效
         try:
             live = self.resolve_live_node(node) if hasattr(self, "resolve_live_node") else None
             if live is not None:
                 node = live
         except Exception:
             pass
+
         win = ctk.CTkToplevel(self)
         win.title("编辑节点")
-        win.geometry("520x560")
+        win.geometry("560x640")
         try:
             win.transient(self)
             win.grab_set()
         except Exception:
             pass
-        form = ctk.CTkScrollableFrame(win)
-        form.pack(fill="both", expand=True, padx=10, pady=8)
-        fields = {}
-        proto = (node.get("protocol") or "").lower()
 
-        def row(label, key, value=None):
-            ctk.CTkLabel(form, text=label, anchor="w").pack(fill="x", padx=4, pady=(6, 0))
-            ent = ctk.CTkEntry(form)
-            ent.pack(fill="x", padx=4)
-            val = value if value is not None else node.get(key, "")
-            if val is None:
-                val = ""
-            ent.insert(0, str(val))
+        form = ctk.CTkScrollableFrame(win)
+        form.pack(fill="both", expand=True, padx=8, pady=6)
+        fields = {}
+
+        def section(title):
+            fr = ctk.CTkFrame(form, fg_color=("gray90", "gray25"))
+            fr.pack(fill="x", pady=(10, 4))
+            ctk.CTkLabel(fr, text=title, font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=8, pady=4)
+
+        def add_entry(label, key, value="", width=360):
+            row = ctk.CTkFrame(form, fg_color="transparent")
+            row.pack(fill="x", pady=2)
+            ctk.CTkLabel(row, text=label, width=130, anchor="w").pack(side="left")
+            ent = ctk.CTkEntry(row)
+            ent.pack(side="left", fill="x", expand=True, padx=(4, 0))
+            if value is None:
+                value = ""
+            ent.insert(0, str(value))
             fields[key] = ent
             return ent
 
-        row("别名", "name", node.get("name") or node.get("_label") or "")
-        row("协议", "protocol", proto)
-        row("地址", "address", node.get("address") or "")
-        row("端口", "port", node.get("port") or "")
-        if proto in ("vless", "vmess"):
-            row("UUID", "uuid", node.get("uuid") or node.get("id") or "")
-        if proto == "trojan":
-            row("密码", "password", node.get("password") or "")
-        if proto == "vmess":
-            row("加密", "security", node.get("security") or "auto")
-            row("alterId", "alterId", node.get("alterId") or 0)
-        if proto == "vless":
-            row("流控 flow", "flow", node.get("flow") or "")
-            row("加密", "encryption", node.get("encryption") or "none")
-        row("传输 network", "network", node.get("network") or node.get("type") or "tcp")
-        row("Host", "host", node.get("host") or "")
-        row("路径 path", "path", node.get("path") or "")
-        row("安全 security/tls", "security", node.get("security") or node.get("tls") or "")
-        row("SNI", "sni", node.get("sni") or "")
-        row("Fingerprint", "fp", node.get("fp") or "")
-        row("ALPN", "alpn", node.get("alpn") or "")
-        if node.get("pbk") or proto == "vless":
-            row("Reality pbk", "pbk", node.get("pbk") or "")
-            row("Reality sid", "sid", node.get("sid") or "")
-        if proto in ("shadowsocks", "ss"):
-            row("方法 method", "method", node.get("method") or "")
-            row("密码", "password", node.get("password") or "")
-        if proto in ("socks", "socks5"):
-            row("用户名", "username", node.get("username") or node.get("user") or "")
-            row("密码", "password", node.get("password") or "")
+        def add_combo(label, key, values, current=""):
+            row = ctk.CTkFrame(form, fg_color="transparent")
+            row.pack(fill="x", pady=2)
+            ctk.CTkLabel(row, text=label, width=130, anchor="w").pack(side="left")
+            cb = ctk.CTkComboBox(row, values=values, width=240)
+            try:
+                cur = str(current or "")
+                if cur in values:
+                    cb.set(cur)
+                elif values:
+                    cb.set(values[0])
+            except Exception:
+                pass
+            cb.pack(side="left", padx=(4, 0))
+            fields[key] = cb
+            return cb
 
-        tip = ctk.CTkLabel(win, text="保存后写入当前节点；若代理运行中将热切换以应用", text_color="gray")
+        proto = (node.get("protocol") or "vless").lower()
+        if proto == "ss":
+            proto = "shadowsocks"
+
+        section("配置项")
+        add_entry("别名 (remarks)", "name", node.get("name") or node.get("_label") or "")
+        add_entry("地址 (address)", "address", node.get("address") or "")
+        add_entry("端口 (port)", "port", node.get("port") or "")
+        add_combo("协议", "protocol",
+                  ["vless", "vmess", "trojan", "shadowsocks", "socks", "hysteria2", "tuic", "wireguard", "anytls", "masque"],
+                  proto)
+
+        # UUID + 生成按钮
+        row_u = ctk.CTkFrame(form, fg_color="transparent")
+        row_u.pack(fill="x", pady=2)
+        ctk.CTkLabel(row_u, text="用户 ID (id)", width=130, anchor="w").pack(side="left")
+        ent_uuid = ctk.CTkEntry(row_u)
+        ent_uuid.pack(side="left", fill="x", expand=True, padx=(4, 4))
+        ent_uuid.insert(0, str(node.get("uuid") or node.get("id") or node.get("password") or ""))
+        fields["uuid"] = ent_uuid
+
+        def _gen_uuid():
+            try:
+                ent_uuid.delete(0, "end")
+                ent_uuid.insert(0, str(uuid.uuid4()))
+            except Exception:
+                pass
+
+        ctk.CTkButton(row_u, text="生成", width=64, command=_gen_uuid).pack(side="left")
+
+        if proto == "vless":
+            add_entry("流控 (flow)", "flow", node.get("flow") or "")
+            add_entry("加密方式", "encryption", node.get("encryption") or "none")
+        if proto == "vmess":
+            add_entry("加密方式", "security_vmess", node.get("security") or "auto")
+            add_entry("alterId", "alterId", node.get("alterId") or 0)
+        if proto == "trojan":
+            add_entry("密码 (password)", "password", node.get("password") or "")
+        if proto in ("shadowsocks", "ss"):
+            add_entry("方法 (method)", "method", node.get("method") or "aes-256-gcm")
+            add_entry("密码", "password", node.get("password") or "")
+        if proto in ("socks", "socks5"):
+            add_entry("用户名", "username", node.get("username") or node.get("user") or "")
+            add_entry("密码", "password", node.get("password") or "")
+
+        section("底层传输方式 (transport)")
+        net = (node.get("network") or node.get("type") or "tcp").lower()
+        if net in ("websocket",):
+            net = "ws"
+        add_combo("传输协议 (network)", "network",
+                  ["tcp", "ws", "grpc", "h2", "httpupgrade", "xhttp", "quic", "kcp"],
+                  net)
+        add_entry("Host", "host", node.get("host") or "")
+        add_entry("路径 (path)", "path", node.get("path") or "")
+        add_entry("gRPC serviceName", "serviceName",
+                  node.get("serviceName") or "")
+        add_combo("gRPC 模式", "grpc_mode", ["gun", "multi"], node.get("grpc_mode") or "gun")
+
+        section("传输层安全 (TLS)")
+        sec = (node.get("security") or node.get("tls") or "none")
+        if str(sec).lower() in ("true", "1"):
+            sec = "tls"
+        add_combo("安全 (security)", "security", ["none", "tls", "reality"], str(sec).lower() or "none")
+        add_entry("SNI", "sni", node.get("sni") or "")
+        add_combo("Fingerprint", "fp",
+                  ["", "chrome", "firefox", "safari", "edge", "ios", "android", "qq", "random", "randomized"],
+                  node.get("fp") or "")
+        add_entry("ALPN", "alpn", node.get("alpn") or "")
+        add_entry("Reality pbk", "pbk", node.get("pbk") or "")
+        add_entry("Reality sid", "sid", node.get("sid") or "")
+        add_entry("SpiderX", "spx", node.get("spx") or "")
+
+        tip = ctk.CTkLabel(win, text="保存后写入当前节点；若正在使用该节点将热切换应用", text_color="gray")
         tip.pack(fill="x", padx=12)
+
+        def _val(key):
+            w = fields.get(key)
+            if w is None:
+                return ""
+            try:
+                return (w.get() or "").strip()
+            except Exception:
+                return ""
 
         def _save():
             try:
-                for k, ent in fields.items():
-                    val = (ent.get() or "").strip()
-                    if k == "port":
-                        try:
-                            node["port"] = int(val)
-                        except Exception:
-                            node["port"] = val
-                    elif k == "alterId":
-                        try:
-                            node["alterId"] = int(val or 0)
-                        except Exception:
-                            node["alterId"] = 0
-                    elif k == "protocol":
-                        node["protocol"] = val.lower()
-                    elif k == "security":
-                        node["security"] = val
-                        if val.lower() == "tls":
-                            node["tls"] = "tls"
-                    else:
-                        node[k] = val
-                if node.get("name"):
-                    node["_label"] = node.get("name")
+                name = _val("name")
+                if name:
+                    node["name"] = name
+                    node["_label"] = name
+                node["address"] = _val("address")
+                try:
+                    node["port"] = int(_val("port") or 0)
+                except Exception:
+                    node["port"] = _val("port")
+                node["protocol"] = (_val("protocol") or proto).lower()
+                uid = _val("uuid")
+                if uid:
+                    node["uuid"] = uid
+                    node["id"] = uid
+                    if node["protocol"] == "trojan" and not _val("password"):
+                        node["password"] = uid
+                for k in ("flow", "encryption", "password", "method", "username",
+                          "host", "path", "serviceName", "sni", "fp", "alpn", "pbk", "sid", "spx"):
+                    if k in fields:
+                        node[k] = _val(k)
+                if "security" in fields:
+                    node["security"] = _val("security")
+                    if node["security"] == "tls":
+                        node["tls"] = "tls"
+                if "security_vmess" in fields:
+                    node["security"] = _val("security_vmess")
+                if "network" in fields:
+                    node["network"] = _val("network")
+                if "alterId" in fields:
+                    try:
+                        node["alterId"] = int(_val("alterId") or 0)
+                    except Exception:
+                        node["alterId"] = 0
+                if "grpc_mode" in fields:
+                    node["grpc_mode"] = _val("grpc_mode")
                 try:
                     self.save_settings()
                 except Exception:
@@ -3037,19 +3124,23 @@ class App(ctk.CTk):
                 except Exception:
                     pass
                 self.log("操作：已保存节点 %s" % (node.get("name") or ""))
-                # 运行中则热切换应用
-                if getattr(self, "is_running", False) and node is getattr(self, "current_node", None):
+                if getattr(self, "is_running", False):
                     try:
-                        self.switch_to_node(node, reason="编辑节点", keep_proxy=True)
+                        cur = getattr(self, "current_node", None)
+                        if cur is node or (cur and node_key(cur) == node_key(node)):
+                            self.switch_to_node(node, reason="编辑节点", keep_proxy=True)
                     except Exception:
                         pass
                 win.destroy()
             except Exception as e:
-                self.log("保存节点失败：%s" % e)
+                try:
+                    self.log("保存节点失败：%s" % e)
+                except Exception:
+                    pass
 
         bf = ctk.CTkFrame(win, fg_color="transparent")
         bf.pack(fill="x", pady=8, padx=12)
-        ctk.CTkButton(bf, text="保存", width=100, command=_save).pack(side="right", padx=6)
+        ctk.CTkButton(bf, text="确定", width=100, command=_save).pack(side="right", padx=6)
         ctk.CTkButton(bf, text="取消", width=100, command=win.destroy).pack(side="right", padx=6)
 
 
@@ -7911,31 +8002,53 @@ class App(ctk.CTk):
             pass
 
     def _on_window_map(self, event=None):
-        """最小化恢复：短暂停 UI 重绘，再轻量恢复，减轻黑屏闪烁。"""
+        """最小化恢复：避免全量重绘导致黑屏，仅轻量刷新状态。"""
         try:
             if event is not None and getattr(event, "widget", None) is not self:
                 return
         except Exception:
             return
+        if getattr(self, "_map_busy", False):
+            return
+        self._map_busy = True
         try:
             self._restoring_window = True
             self._suspend_ui_refresh = True
         except Exception:
             pass
-        def _resume():
+
+        def _paint():
             try:
-                self._restoring_window = False
-                self._suspend_ui_refresh = False
-            except Exception:
-                pass
-            try:
-                self._update_run_button_visual()
-            except Exception:
-                pass
+                try:
+                    self.update_idletasks()
+                except Exception:
+                    pass
+                try:
+                    if hasattr(self, "tree") and self.tree is not None:
+                        self.tree.update_idletasks()
+                except Exception:
+                    pass
+                try:
+                    self._update_run_button_visual()
+                except Exception:
+                    pass
+                try:
+                    self._update_status_bar()
+                except Exception:
+                    pass
+            finally:
+                try:
+                    self._restoring_window = False
+                    self._suspend_ui_refresh = False
+                    self._map_busy = False
+                except Exception:
+                    pass
+
         try:
-            self.after(120, _resume)
+            self.after(80, _paint)
         except Exception:
-            _resume()
+            _paint()
+
 
     def _on_window_unmap(self, event=None):
         try:
