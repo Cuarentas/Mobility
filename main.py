@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.73"
+APP_VERSION = "0.29.74"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1774,9 +1774,8 @@ def build_ws_settings(node: dict, sni: str = "") -> dict:
             max_early = 0
     ws = {"path": path}
     if host_header:
+        # Xray 26：只用独立 host，避免 headers.Host 弃用警告
         ws["host"] = host_header
-        # 兼容部分旧配置仍读 headers.Host
-        ws["headers"] = {"Host": host_header}
     if max_early > 0:
         ws["maxEarlyData"] = max_early
         ws["earlyDataHeaderName"] = "Sec-WebSocket-Protocol"
@@ -3547,12 +3546,18 @@ class App(ctk.CTk):
         if proto in ("tuic",):
             return "sing-box"
         if proto in ("hysteria", "hysteria2", "hy2"):
+            # 优先独立 Hysteria 核心；否则用 Mihomo（原生支持 hy2，比 sing-box 更稳）
             try:
-                if find_hysteria():
+                if "find_hysteria" in globals() and find_hysteria():
                     return "Hysteria"
             except Exception:
                 pass
-            return "sing-box"
+            try:
+                if hasattr(self, "find_hysteria") and self.find_hysteria():
+                    return "Hysteria"
+            except Exception:
+                pass
+            return "Mihomo"
         if proto in ("masque", "wireguard", "anytls", "wg"):
             return "Mihomo"
         # Reality + WS/HTTPUpgrade：Xray 26 已移除支持
@@ -8135,6 +8140,12 @@ class App(ctk.CTk):
                 except Exception:
                     pass
                 try:
+                    # 触发一次几何刷新，减少黑块
+                    geo = self.geometry()
+                    self.geometry(geo)
+                except Exception:
+                    pass
+                try:
                     if hasattr(self, "tree") and self.tree is not None:
                         self.tree.update_idletasks()
                 except Exception:
@@ -8147,6 +8158,10 @@ class App(ctk.CTk):
                     self._update_status_bar()
                 except Exception:
                     pass
+                try:
+                    self.lift()
+                except Exception:
+                    pass
             finally:
                 try:
                     self._restoring_window = False
@@ -8156,7 +8171,8 @@ class App(ctk.CTk):
                     pass
 
         try:
-            self.after(80, _paint)
+            self.after(50, _paint)
+            self.after(200, _paint)
         except Exception:
             _paint()
 
@@ -12524,9 +12540,22 @@ class App(ctk.CTk):
                 proxy["udp"] = bool(node.get("udp"))
         elif proto in ("hysteria2", "hy2"):
             proxy["type"] = "hysteria2"
-            proxy["password"] = node.get("password") or ""
-            proxy["sni"] = node.get("sni") or server
-            proxy["skip-cert-verify"] = bool(node.get("insecure"))
+            proxy["password"] = node.get("password") or node.get("auth") or ""
+            proxy["sni"] = node.get("sni") or node.get("host") or server
+            proxy["skip-cert-verify"] = True
+            proxy["udp"] = True
+            fp = (node.get("fp") or "").strip()
+            if not fp or fp in ("none", "0"):
+                fp = "chrome"
+            proxy["client-fingerprint"] = fp
+            try:
+                proxy["ports"] = str(int(node.get("port") or port))
+            except Exception:
+                pass
+            if node.get("up"):
+                proxy["up"] = node.get("up")
+            if node.get("down"):
+                proxy["down"] = node.get("down")
         elif proto == "tuic":
             proxy["type"] = "tuic"
             proxy["uuid"] = node.get("uuid") or ""
@@ -12575,15 +12604,42 @@ class App(ctk.CTk):
                 proxy["alpn"] = alpn
         elif proto in ("wireguard", "wg"):
             proxy["type"] = "wireguard"
-            proxy["private-key"] = node.get("private_key") or node.get("private-key") or ""
-            proxy["public-key"] = node.get("public_key") or node.get("public-key") or ""
-            psk = node.get("preshared_key") or node.get("preshared-key") or ""
+            proxy["private-key"] = node.get("private_key") or node.get("private-key") or node.get("secretKey") or ""
+            proxy["public-key"] = node.get("public_key") or node.get("public-key") or node.get("publicKey") or ""
+            psk = node.get("preshared_key") or node.get("preshared-key") or node.get("preSharedKey") or ""
             if psk:
                 proxy["preshared-key"] = psk
-            if node.get("ip"):
-                proxy["ip"] = node.get("ip")
-            if node.get("ipv6"):
-                proxy["ipv6"] = node.get("ipv6")
+            # ip/ipv6 可能被拼成 "172.16.0.2/32,2606:.../128"，需拆分
+            def _split_wg_addrs(raw):
+                v4, v6 = "", ""
+                s = str(raw or "").strip()
+                if not s:
+                    return v4, v6
+                for part in re.split(r"[\s,;]+", s):
+                    part = part.strip()
+                    if not part:
+                        continue
+                    base = part.split("/")[0].strip().strip("[]")
+                    if ":" in base:
+                        if not v6:
+                            v6 = part if "/" in part else (base + "/128")
+                    elif base.count(".") == 3:
+                        if not v4:
+                            v4 = part if "/" in part else (base + "/32")
+                return v4, v6
+            ip_raw = node.get("ip") or node.get("local_address") or node.get("localAddress") or ""
+            ipv6_raw = node.get("ipv6") or ""
+            v4, v6 = _split_wg_addrs(ip_raw)
+            if not v6 and ipv6_raw:
+                _, v6b = _split_wg_addrs(ipv6_raw)
+                v6 = v6 or v6b
+            if not v4 and not v6:
+                # 兼容 allowed-ips 误写入
+                v4, v6 = _split_wg_addrs(node.get("allowed_ips") or node.get("allowed-ips") or "")
+            if v4:
+                proxy["ip"] = v4
+            if v6:
+                proxy["ipv6"] = v6
             try:
                 proxy["mtu"] = int(node.get("mtu") or 1280)
             except Exception:
@@ -12711,7 +12767,6 @@ class App(ctk.CTk):
             "ipv6": False,
             "unified-delay": False,
             "tcp-concurrent": True,
-            "global-client-fingerprint": "chrome",
             "profile": {"store-selected": True, "store-fake-ip": True},
             "find-process-mode": "off",
             "keep-alive-interval": 15,
@@ -13927,6 +13982,7 @@ class App(ctk.CTk):
             if getattr(self, "_ports_temporarily_switched", False) and not getattr(self, "_user_ports_locked", False):
                 # 本会话已锁定临时端口，换节点/重启核心不再探测 10808
                 self._apply_listen_ports(20808, 20809)
+                self._ports_temporarily_switched = True
             elif not getattr(self, "_user_ports_locked", False):
                 self._apply_listen_ports(prefer_sp, prefer_hp)
                 if self._port_is_busy(prefer_sp) or self._port_is_busy(prefer_hp):
@@ -14588,7 +14644,12 @@ class App(ctk.CTk):
                     self._proxy_owned = False
                 except Exception:
                     pass
-        self._restore_default_ports_if_temp()
+        # 仅真正停止时恢复默认端口；热切换必须保持 20808/20809
+        if restore_sysproxy:
+            try:
+                self._restore_default_ports_if_temp()
+            except Exception:
+                pass
         self.is_running = False
         try:
             self.after(0, self._update_run_button_visual)
