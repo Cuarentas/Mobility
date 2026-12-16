@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.74"
+APP_VERSION = "0.29.75"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -301,6 +301,32 @@ def find_mihomo():
         except Exception:
             pass
     return None
+
+
+
+def find_hysteria():
+    """查找 hysteria.exe（Hysteria2 原生核心）"""
+    candidates = [
+        get_base_dir() / "core" / "hysteria.exe",
+        get_base_dir() / "hysteria.exe",
+    ]
+    try:
+        candidates.append(get_resource_path("core/hysteria.exe"))
+    except Exception:
+        pass
+    try:
+        if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+            candidates.append(Path(sys._MEIPASS) / "core" / "hysteria.exe")
+    except Exception:
+        pass
+    for c in candidates:
+        try:
+            if c and Path(c).exists() and Path(c).stat().st_size > 1000:
+                return Path(c)
+        except Exception:
+            continue
+    return None
+
 
 
 def ensure_mihomo(core_dir: Path, log_fn=None):
@@ -2429,7 +2455,8 @@ class App(ctk.CTk):
         self.node_menu_btn = _ico_btn(getattr(self, "_ico_node_tools", None), "工", self.open_node_menu)
         self.import_menu_btn = _ico_btn(getattr(self, "_ico_import", None), "导", self.open_import_menu)
         self.test_group_btn = _ico_btn(getattr(self, "_ico_test_group", None), "Z", self.test_current_group_thread)
-        self.test_all_btn = _ico_btn(getattr(self, "_ico_test_all", None), "R", self.test_all_thread)
+        # 原「配置项」改为 v2rayN 风格「配置项」菜单
+        self.test_all_btn = _ico_btn(getattr(self, "_ico_test_all", None), "配", self.open_config_menu)
         self.start_btn = _ico_btn(getattr(self, "_ico_start", None), ">", lambda: self.start_proxy_thread(from_user=True))
         self.stop_btn = _ico_btn(getattr(self, "_ico_stop", None), "S", self.stop_proxy, stop=True)
         try:
@@ -3546,14 +3573,9 @@ class App(ctk.CTk):
         if proto in ("tuic",):
             return "sing-box"
         if proto in ("hysteria", "hysteria2", "hy2"):
-            # 优先独立 Hysteria 核心；否则用 Mihomo（原生支持 hy2，比 sing-box 更稳）
+            # 自动：有 hysteria.exe 用 Hysteria；否则 Mihomo
             try:
-                if "find_hysteria" in globals() and find_hysteria():
-                    return "Hysteria"
-            except Exception:
-                pass
-            try:
-                if hasattr(self, "find_hysteria") and self.find_hysteria():
+                if find_hysteria():
                     return "Hysteria"
             except Exception:
                 pass
@@ -3684,7 +3706,7 @@ class App(ctk.CTk):
 
 
 
-    def _popup_action_menu(self, title: str, actions: list, anchor_widget=None):
+    def _popup_action_menu(self, title: str, actions: list, anchor_widget=None, keep_order: bool = False):
         """轻量二级菜单：actions = [(显示名, 回调), ...]
         - 不用 FocusOut（Windows 上会闪退）
         - 支持 Esc / 关闭按钮 / 点击主窗口空白处收起
@@ -3734,10 +3756,12 @@ class App(ctk.CTk):
             pass
 
         try:
-            actions = sorted(list(actions or []), key=lambda a: (len(str(a[0] or "")), str(a[0] or "")))
+            actions = list(actions or [])
+            if (not keep_order) and (not any(str(a[0] or "").strip() == "---" for a in actions)):
+                actions = sorted(actions, key=lambda a: (len(str(a[0] or "")), str(a[0] or "")))
         except Exception:
             actions = list(actions or [])
-        max_len = max((len(str(a[0] or "")) for a in actions), default=8)
+        max_len = max((len(str(a[0] or "")) for a in actions if str(a[0] or "").strip() != "---"), default=8)
         w = max(220, min(360, 48 + max_len * 16))
         h = 52 + 40 * max(1, len(actions))
         try:
@@ -3801,6 +3825,13 @@ class App(ctk.CTk):
         except Exception:
             actions = list(actions or [])
         for label, fn in actions:
+            if str(label or "").strip() == "---":
+                try:
+                    sep = ctk.CTkFrame(box, height=2, fg_color=("#CBD5E1", "#334155"))
+                    sep.pack(fill="x", pady=6, padx=4)
+                except Exception:
+                    pass
+                continue
             ctk.CTkButton(
                 box, text="  " + str(label), height=34, anchor="w",
                 fg_color=("#F1F5F9", "#1E293B"), text_color=("#0F172A", "#E2E8F0"),
@@ -4327,6 +4358,63 @@ class App(ctk.CTk):
         except Exception:
             pass
         self.log("已删除节点：%s" % name)
+
+    
+    def open_config_menu(self):
+        """v2rayN 风格「配置项」二级菜单：导入 / 添加协议 / 测速。"""
+        def _add_proto(proto):
+            def _do():
+                node = {
+                    "protocol": proto,
+                    "name": "新建-%s" % proto,
+                    "address": "",
+                    "port": 443,
+                    "uuid": "",
+                    "password": "",
+                    "network": "tcp",
+                    "security": "none",
+                    "_group": "单节点：手动添加",
+                    "group": "单节点：手动添加",
+                }
+                try:
+                    if not isinstance(getattr(self, "nodes", None), list):
+                        self.nodes = []
+                    self.nodes.append(node)
+                    self.refresh_node_list(keep_selection=False, resort=False)
+                    self.show_node_info_dialog(node)
+                except Exception as e:
+                    try:
+                        self.log("添加节点失败：%s" % e)
+                    except Exception:
+                        pass
+            return _do
+
+        items = [
+            ("从剪贴板导入分享链接", self.import_clipboard_thread),
+            ("从本地文件导入", self.import_local_nodes_dialog),
+            ("扫描屏幕上的二维码", self.scan_screen_qr_thread),
+            ("生成节点二维码", self.show_node_qr),
+            ("---", None),
+            ("添加 [VMess]", _add_proto("vmess")),
+            ("添加 [VLESS]", _add_proto("vless")),
+            ("添加 [Shadowsocks]", _add_proto("shadowsocks")),
+            ("添加 [Trojan]", _add_proto("trojan")),
+            ("添加 [Hysteria2]", _add_proto("hysteria2")),
+            ("添加 [WireGuard]", _add_proto("wireguard")),
+            ("添加 [MASQUE]", _add_proto("masque")),
+            ("添加 [SOCKS]", _add_proto("socks")),
+            ("添加 [TUIC]", _add_proto("tuic")),
+            ("添加 [AnyTLS]", _add_proto("anytls")),
+            ("---", None),
+            ("测速全部节点", self.test_all_thread),
+            ("测速所选分组", self.test_current_group_thread),
+            ("选择最快节点", self.select_best),
+            ("---", None),
+            ("导出节点与设置", self.export_config_dialog),
+            ("导入节点与设置", self.import_config_dialog),
+        ]
+        self._popup_action_menu("配置项", items, getattr(self, "test_all_btn", None), keep_order=True)
+
 
     def open_import_menu(self):
         self._popup_action_menu(
@@ -8118,7 +8206,7 @@ class App(ctk.CTk):
             pass
 
     def _on_window_map(self, event=None):
-        """最小化恢复：避免全量重绘导致黑屏，仅轻量刷新状态。"""
+        """最小化恢复：修复 CustomTkinter/Treeview 黑屏。"""
         try:
             if event is not None and getattr(event, "widget", None) is not self:
                 return
@@ -8133,48 +8221,63 @@ class App(ctk.CTk):
         except Exception:
             pass
 
-        def _paint():
+        def _paint(step=0):
             try:
-                try:
-                    self.update_idletasks()
-                except Exception:
-                    pass
-                try:
-                    # 触发一次几何刷新，减少黑块
-                    geo = self.geometry()
-                    self.geometry(geo)
-                except Exception:
-                    pass
-                try:
-                    if hasattr(self, "tree") and self.tree is not None:
-                        self.tree.update_idletasks()
-                except Exception:
-                    pass
-                try:
-                    self._update_run_button_visual()
-                except Exception:
-                    pass
-                try:
-                    self._update_status_bar()
-                except Exception:
-                    pass
-                try:
-                    self.lift()
-                except Exception:
-                    pass
+                if step == 0:
+                    try:
+                        self.update_idletasks()
+                    except Exception:
+                        pass
+                    try:
+                        # 强制重排，消除黑块
+                        w = self.winfo_width()
+                        h = self.winfo_height()
+                        if w > 10 and h > 10:
+                            self.geometry("%dx%d" % (w, h))
+                    except Exception:
+                        pass
+                    try:
+                        self.after(30, lambda: _paint(1))
+                    except Exception:
+                        _paint(1)
+                    return
+                if step == 1:
+                    try:
+                        if hasattr(self, "tree") and self.tree is not None:
+                            self.tree.update()
+                    except Exception:
+                        pass
+                    try:
+                        self._update_run_button_visual()
+                    except Exception:
+                        pass
+                    try:
+                        self._update_status_bar()
+                    except Exception:
+                        pass
+                    try:
+                        self.attributes("-alpha", 0.99)
+                        self.after(20, lambda: self.attributes("-alpha", 1.0))
+                    except Exception:
+                        pass
+                    try:
+                        self.lift()
+                        self.focus_force()
+                    except Exception:
+                        pass
             finally:
-                try:
-                    self._restoring_window = False
-                    self._suspend_ui_refresh = False
-                    self._map_busy = False
-                except Exception:
-                    pass
+                if step >= 1:
+                    try:
+                        self._restoring_window = False
+                        self._suspend_ui_refresh = False
+                        self._map_busy = False
+                    except Exception:
+                        pass
 
         try:
-            self.after(50, _paint)
-            self.after(200, _paint)
+            self.after(10, lambda: _paint(0))
         except Exception:
-            _paint()
+            _paint(0)
 
 
     def _on_window_unmap(self, event=None):
@@ -14070,8 +14173,8 @@ class App(ctk.CTk):
         if core_name.lower().startswith("hysteria"):
             hy = find_hysteria()
             if not hy:
-                self.log("未找到 hysteria.exe，回退 sing-box")
-                core_name = "sing-box"
+                self.log("未找到 hysteria.exe，回退 Mihomo（hy2）")
+                core_name = "Mihomo"
                 self.proxy_core = core_name
             else:
                 try:
