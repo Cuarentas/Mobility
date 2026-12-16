@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.83"
+APP_VERSION = "0.29.84"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2181,42 +2181,17 @@ class App(ctk.CTk):
             sh = int(self.winfo_screenheight() or 768)
         except Exception:
             sw, sh = 1366, 768
-        # 使用 Windows 工作区（排除任务栏），保证整窗可见
-        wx, wy, work_w, work_h = 0, 0, max(640, sw - 8), max(480, sh - 48)
-        try:
-            import ctypes
-            class _RECT(ctypes.Structure):
-                _fields_ = [
-                    ("left", ctypes.c_long), ("top", ctypes.c_long),
-                    ("right", ctypes.c_long), ("bottom", ctypes.c_long),
-                ]
-            _rc = _RECT()
-            # SPI_GETWORKAREA = 0x0030
-            if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(_rc), 0):
-                wx, wy = int(_rc.left), int(_rc.top)
-                work_w = max(640, int(_rc.right - _rc.left))
-                work_h = max(480, int(_rc.bottom - _rc.top))
-        except Exception:
-            pass
-        # 目标尺寸对齐「完整可见」参考（约 860×660），仅在工作区不够时缩小
-        win_w, win_h = 860, 660
-        margin = 16
-        if win_w > work_w - margin:
-            win_w = max(720, work_w - margin)
-        if win_h > work_h - margin:
-            win_h = max(560, work_h - margin)
-        # 居中且四边都在工作区内
-        x = int(wx + max(0, (work_w - win_w) // 2))
-        y = int(wy + max(0, (work_h - win_h) // 2))
-        if x + win_w > wx + work_w:
-            x = max(wx, wx + work_w - win_w)
-        if y + win_h > wy + work_h:
-            y = max(wy, wy + work_h - win_h)
+        self._ui_screen = (sw, sh)
+        # 默认偏保守高度，避免高 DPI / 任务栏导致底栏被挡（启动后再校正一次）
+        win_w, win_h = 840, 600
+        x = max(0, (sw - win_w) // 2)
+        y = max(0, (sh - win_h) // 2 - 20)
         self.geometry("%dx%d+%d+%d" % (win_w, win_h, x, y))
         self.resizable(True, True)
-        self.minsize(700, 520)
-        self._ui_screen = (sw, sh)
-        self._ui_work = (wx, wy, work_w, work_h)
+        self.minsize(700, 500)
+        # 窗口映射后强制收进工作区
+        self.after(50, self._ensure_window_in_workarea)
+        self.after(300, self._ensure_window_in_workarea)
 
         self.base_dir = get_base_dir()
         self.core_dir = self.base_dir / "core"
@@ -3729,6 +3704,65 @@ class App(ctk.CTk):
             pass
 
 
+
+    
+    def _ensure_window_in_workarea(self):
+        """把主窗口限制在 Windows 工作区内，避免底栏被任务栏遮挡。"""
+        try:
+            self.update_idletasks()
+        except Exception:
+            pass
+        wx = wy = 0
+        try:
+            sw = int(self.winfo_screenwidth() or 1366)
+            sh = int(self.winfo_screenheight() or 768)
+        except Exception:
+            sw, sh = 1366, 768
+        work_w, work_h = max(640, sw - 8), max(480, sh - 48)
+        try:
+            import ctypes
+            class _RECT(ctypes.Structure):
+                _fields_ = [
+                    ("left", ctypes.c_long), ("top", ctypes.c_long),
+                    ("right", ctypes.c_long), ("bottom", ctypes.c_long),
+                ]
+            _rc = _RECT()
+            if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(_rc), 0):
+                wx, wy = int(_rc.left), int(_rc.top)
+                work_w = max(640, int(_rc.right - _rc.left))
+                work_h = max(480, int(_rc.bottom - _rc.top))
+        except Exception:
+            pass
+        try:
+            # 优先用 Tk 报告的实际位置/尺寸（已含 DPI 缩放）
+            cur_w = int(self.winfo_width() or 840)
+            cur_h = int(self.winfo_height() or 600)
+            cur_x = int(self.winfo_rootx() or 0)
+            cur_y = int(self.winfo_rooty() or 0)
+        except Exception:
+            cur_w, cur_h, cur_x, cur_y = 840, 600, 0, 0
+        margin = 8
+        max_w = max(700, work_w - margin * 2)
+        max_h = max(500, work_h - margin * 2)
+        new_w = min(cur_w, max_w)
+        new_h = min(cur_h, max_h)
+        # 若仍偏高，再压到工作区 90%
+        if new_h > int(work_h * 0.90):
+            new_h = max(500, int(work_h * 0.90))
+        new_x = cur_x
+        new_y = cur_y
+        if new_x < wx + margin:
+            new_x = wx + margin
+        if new_y < wy + margin:
+            new_y = wy + margin
+        if new_x + new_w > wx + work_w - margin:
+            new_x = max(wx + margin, wx + work_w - new_w - margin)
+        if new_y + new_h > wy + work_h - margin:
+            new_y = max(wy + margin, wy + work_h - new_h - margin)
+        try:
+            self.geometry("%dx%d+%d+%d" % (new_w, new_h, new_x, new_y))
+        except Exception:
+            pass
 
     def _popup_action_menu(self, title: str, actions: list, anchor_widget=None, keep_order: bool = False, two_col: bool = False):
         """二级菜单规范（配置项已定型，后续菜单沿用）：
