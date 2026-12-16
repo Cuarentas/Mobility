@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.75"
+APP_VERSION = "0.29.76"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2178,16 +2178,16 @@ class App(ctk.CTk):
             sh = int(self.winfo_screenheight() or 768)
         except Exception:
             sw, sh = 1366, 768
-        # 默认窗口保证工具栏完整可见；允许放大，禁止缩到控件被裁切
-        win_w = 960
-        win_h = 680
-        if sw < 1000:
-            win_w = max(900, min(960, sw - 40))
-        if sh < 740:
-            win_h = max(620, min(680, sh - 60))
+        # 默认窗口随屏幕自适应，整体可缩放；minsize 保证关键控件可见
+        win_w = min(900, max(820, int(sw * 0.72)))
+        win_h = min(720, max(600, int(sh * 0.78)))
+        if sw < 1100:
+            win_w = max(780, min(win_w, sw - 48))
+        if sh < 800:
+            win_h = max(560, min(win_h, sh - 64))
         self.geometry("%dx%d" % (win_w, win_h))
         self.resizable(True, True)
-        self.minsize(900, 620)
+        self.minsize(780, 560)
         self._ui_screen = (sw, sh)
 
         self.base_dir = get_base_dir()
@@ -2710,13 +2710,9 @@ class App(ctk.CTk):
         self.about_btn = ctk.CTkButton(btn_box, text="关于", height=bh, command=lambda: self._click_action("关于", self.show_about))
         self.about_btn.grid(row=4, column=1, sticky="ew", pady=3, padx=(3, 0))
 
-        self.backup_btn = ctk.CTkButton(btn_box, text="备份配置", height=bh, command=lambda: self._click_action("备份配置", self.export_full_backup))
-        self.backup_btn.grid(row=5, column=0, sticky="ew", pady=3, padx=(0, 3))
-        self.restore_btn = ctk.CTkButton(btn_box, text="恢复配置", height=bh, command=lambda: self._click_action("恢复配置", self.import_config_dialog))
-        self.restore_btn.grid(row=5, column=1, sticky="ew", pady=3, padx=(3, 0))
-
+        # 备份/恢复已并入「配置项」菜单，设置栏不再重复
         self.open_release_btn = ctk.CTkButton(btn_box, text="打开发布页", height=bh, command=lambda: self._click_action("打开发布页", self.open_releases_page))
-        self.open_release_btn.grid(row=6, column=0, columnspan=2, sticky="ew", pady=3)
+        self.open_release_btn.grid(row=5, column=0, columnspan=2, sticky="ew", pady=3)
 
         # ===== 底部日志（首页） =====
         log_frame = ctk.CTkFrame(body, fg_color="transparent")
@@ -3706,7 +3702,7 @@ class App(ctk.CTk):
 
 
 
-    def _popup_action_menu(self, title: str, actions: list, anchor_widget=None, keep_order: bool = False):
+    def _popup_action_menu(self, title: str, actions: list, anchor_widget=None, keep_order: bool = False, two_col: bool = False):
         """轻量二级菜单：actions = [(显示名, 回调), ...]
         - 不用 FocusOut（Windows 上会闪退）
         - 支持 Esc / 关闭按钮 / 点击主窗口空白处收起
@@ -3757,13 +3753,22 @@ class App(ctk.CTk):
 
         try:
             actions = list(actions or [])
+            # 有分隔线或 keep_order：保持原序；否则按字数排序（旧菜单风格）
             if (not keep_order) and (not any(str(a[0] or "").strip() == "---" for a in actions)):
                 actions = sorted(actions, key=lambda a: (len(str(a[0] or "")), str(a[0] or "")))
         except Exception:
             actions = list(actions or [])
         max_len = max((len(str(a[0] or "")) for a in actions if str(a[0] or "").strip() != "---"), default=8)
-        w = max(220, min(360, 48 + max_len * 16))
-        h = 52 + 40 * max(1, len(actions))
+        visible_n = sum(1 for a in actions if str(a[0] or "").strip() != "---")
+        if two_col and visible_n >= 10:
+            cols = 2
+            w = max(420, min(560, 64 + max_len * 14 * 2))
+            rows_est = (visible_n + 1) // 2 + sum(1 for a in actions if str(a[0] or "").strip() == "---")
+            h = 52 + 38 * max(1, rows_est)
+        else:
+            cols = 1
+            w = max(240, min(380, 48 + max_len * 16))
+            h = 52 + 40 * max(1, len(actions))
         try:
             if anchor_widget is not None:
                 anchor_widget.update_idletasks()
@@ -3824,22 +3829,54 @@ class App(ctk.CTk):
             actions = sorted(list(actions or []), key=lambda a: (len(str(a[0] or "")), str(a[0] or "")))
         except Exception:
             actions = list(actions or [])
-        for label, fn in actions:
-            if str(label or "").strip() == "---":
-                try:
-                    sep = ctk.CTkFrame(box, height=2, fg_color=("#CBD5E1", "#334155"))
-                    sep.pack(fill="x", pady=6, padx=4)
-                except Exception:
-                    pass
-                continue
-            ctk.CTkButton(
-                box, text="  " + str(label), height=34, anchor="w",
-                fg_color=("#F1F5F9", "#1E293B"), text_color=("#0F172A", "#E2E8F0"),
-                hover_color=("#BFDBFE", "#1D4ED8"),
-                font=("Microsoft YaHei UI", 12),
-                corner_radius=8,
-                command=make_cmd(fn),
-            ).pack(fill="x", pady=3)
+        if cols == 2:
+            grid_box = ctk.CTkFrame(box, fg_color="transparent")
+            grid_box.pack(fill="both", expand=True)
+            grid_box.grid_columnconfigure(0, weight=1)
+            grid_box.grid_columnconfigure(1, weight=1)
+            r = 0
+            c = 0
+            for label, fn in actions:
+                if str(label or "").strip() == "---":
+                    # 分隔线占满整行
+                    if c != 0:
+                        r += 1
+                        c = 0
+                    sep = ctk.CTkFrame(grid_box, height=2, fg_color=("#CBD5E1", "#334155"))
+                    sep.grid(row=r, column=0, columnspan=2, sticky="ew", pady=6, padx=4)
+                    r += 1
+                    c = 0
+                    continue
+                b = ctk.CTkButton(
+                    grid_box, text="  " + str(label), height=32, anchor="w",
+                    fg_color=("#F1F5F9", "#1E293B"), text_color=("#0F172A", "#E2E8F0"),
+                    hover_color=("#BFDBFE", "#1D4ED8"),
+                    font=("Microsoft YaHei UI", 12),
+                    corner_radius=8,
+                    command=make_cmd(fn),
+                )
+                b.grid(row=r, column=c, sticky="ew", pady=3, padx=3)
+                c += 1
+                if c >= 2:
+                    c = 0
+                    r += 1
+        else:
+            for label, fn in actions:
+                if str(label or "").strip() == "---":
+                    try:
+                        sep = ctk.CTkFrame(box, height=2, fg_color=("#CBD5E1", "#334155"))
+                        sep.pack(fill="x", pady=6, padx=4)
+                    except Exception:
+                        pass
+                    continue
+                ctk.CTkButton(
+                    box, text="  " + str(label), height=34, anchor="w",
+                    fg_color=("#F1F5F9", "#1E293B"), text_color=("#0F172A", "#E2E8F0"),
+                    hover_color=("#BFDBFE", "#1D4ED8"),
+                    font=("Microsoft YaHei UI", 12),
+                    corner_radius=8,
+                    command=make_cmd(fn),
+                ).pack(fill="x", pady=3)
 
         def on_outside(event):
             try:
@@ -4361,7 +4398,7 @@ class App(ctk.CTk):
 
     
     def open_config_menu(self):
-        """v2rayN 风格「配置项」二级菜单：导入 / 添加协议 / 测速。"""
+        """v2rayN 风格「配置项」：导入 / 添加协议（去重，不含测速/导入设置重复项）。"""
         def _add_proto(proto):
             def _do():
                 node = {
@@ -4389,11 +4426,23 @@ class App(ctk.CTk):
                         pass
             return _do
 
+        def _todo(name):
+            def _do():
+                try:
+                    self.log("功能开发中：%s（后续版本开放）" % name)
+                except Exception:
+                    pass
+            return _do
+
         items = [
             ("从剪贴板导入分享链接", self.import_clipboard_thread),
-            ("从本地文件导入", self.import_local_nodes_dialog),
             ("扫描屏幕上的二维码", self.scan_screen_qr_thread),
-            ("生成节点二维码", self.show_node_qr),
+            ("扫描图片中的二维码", getattr(self, "scan_image_qr_thread", _todo("扫描图片中的二维码"))),
+            ("---", None),
+            ("添加自定义配置", _todo("添加自定义配置")),
+            ("添加策略组", _todo("添加策略组")),
+            ("添加链式代理", _todo("添加链式代理")),
+            ("添加自定义出站", _todo("添加自定义出站")),
             ("---", None),
             ("添加 [VMess]", _add_proto("vmess")),
             ("添加 [VLESS]", _add_proto("vless")),
@@ -4403,18 +4452,56 @@ class App(ctk.CTk):
             ("添加 [WireGuard]", _add_proto("wireguard")),
             ("添加 [MASQUE]", _add_proto("masque")),
             ("添加 [SOCKS]", _add_proto("socks")),
+            ("添加 [HTTP]", _add_proto("http")),
             ("添加 [TUIC]", _add_proto("tuic")),
             ("添加 [AnyTLS]", _add_proto("anytls")),
             ("---", None),
-            ("测速全部节点", self.test_all_thread),
-            ("测速所选分组", self.test_current_group_thread),
-            ("选择最快节点", self.select_best),
-            ("---", None),
-            ("导出节点与设置", self.export_config_dialog),
-            ("导入节点与设置", self.import_config_dialog),
+            ("导出节点与设置（备份）", getattr(self, "export_full_backup", self.export_config_dialog)),
+            ("导入节点与设置（恢复）", self.import_config_dialog),
         ]
-        self._popup_action_menu("配置项", items, getattr(self, "test_all_btn", None), keep_order=True)
+        self._popup_action_menu("配置项", items, getattr(self, "test_all_btn", None), keep_order=True, two_col=True)
 
+
+    
+    
+    def scan_image_qr_thread(self):
+        """从图片文件识别二维码（依赖可选库时启用）。"""
+        def _run():
+            try:
+                from tkinter import filedialog
+                path = filedialog.askopenfilename(
+                    title="选择含二维码的图片",
+                    filetypes=[("图片", "*.png;*.jpg;*.jpeg;*.bmp;*.webp"), ("所有文件", "*.*")],
+                )
+                if not path:
+                    return
+                data = None
+                try:
+                    from PIL import Image
+                    import zxingcpp  # optional
+                    img = Image.open(path)
+                    results = zxingcpp.read_barcodes(img)
+                    if results:
+                        data = results[0].text
+                except Exception:
+                    try:
+                        from pyzbar.pyzbar import decode as zbar_decode
+                        from PIL import Image
+                        dec = zbar_decode(Image.open(path))
+                        if dec:
+                            data = dec[0].data.decode("utf-8", errors="ignore")
+                    except Exception as e:
+                        self.after(0, lambda: self.log("图片二维码识别不可用：%s（可改用扫描屏幕）" % e))
+                        return
+                if data:
+                    self.after(0, lambda d=data: self._import_share_text(d) if hasattr(self, "_import_share_text") else self.import_clipboard_thread())
+                    self.after(0, lambda: self.log("已从图片识别二维码"))
+                else:
+                    self.after(0, lambda: self.log("图片中未识别到二维码"))
+            except Exception as e:
+                self.after(0, lambda: self.log("扫描图片失败：%s" % e))
+        import threading
+        threading.Thread(target=_run, daemon=True).start()
 
     def open_import_menu(self):
         self._popup_action_menu(
