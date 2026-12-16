@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.80"
+APP_VERSION = "0.29.81"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1368,7 +1368,10 @@ def normalize_group_name(name: str, *, local: bool = False) -> str:
     """统一分组显示名：本地： / 在线： / 单节点："""
     g = (name or "").strip() or ("本地导入" if local else "订阅")
     if g.startswith("单节点:") or g.startswith("单节点："):
-        return "单节点：" + g.split(":", 1)[-1].split("：", 1)[-1].strip()
+        base = g.split(":", 1)[-1].split("：", 1)[-1].strip()
+        if base in ("手动添加", "手动添加节点"):
+            base = "手动"
+        return "单节点：" + base
     if g.startswith("本地:") or g.startswith("本地："):
         return "本地：" + g.split(":", 1)[-1].split("：", 1)[-1].strip()
     if g.startswith("在线:") or g.startswith("在线："):
@@ -2178,20 +2181,21 @@ class App(ctk.CTk):
             sh = int(self.winfo_screenheight() or 768)
         except Exception:
             sw, sh = 1366, 768
-        # 默认窗口：偏窄，够显示顶栏功能键即可，避免过宽
+        # 默认窗口：宽 800–850、高 680–750（完整显示功能键与底栏）
         work_w = max(640, sw - 16)
         work_h = max(480, sh - 56)
-        win_w = int(min(760, max(700, work_w - 120)))
-        win_h = int(min(560, max(520, work_h - 48)))
-        if work_h <= 640:
-            win_h = min(win_h, max(500, work_h - 32))
-        if work_w <= 1000:
-            win_w = min(win_w, max(680, work_w - 80))
+        win_w = int(min(850, max(800, min(work_w - 40, 850))))
+        win_h = int(min(750, max(680, min(work_h - 40, 750))))
+        # 小屏幕不超出工作区
+        if win_w > work_w - 16:
+            win_w = max(760, work_w - 16)
+        if win_h > work_h - 16:
+            win_h = max(600, work_h - 16)
         x = max(0, (sw - win_w) // 2)
         y = max(0, min((sh - win_h) // 2 - 10, sh - win_h - 48))
         self.geometry("%dx%d+%d+%d" % (win_w, win_h, x, y))
         self.resizable(True, True)
-        self.minsize(680, 480)
+        self.minsize(760, 560)
         self._ui_screen = (sw, sh)
 
         self.base_dir = get_base_dir()
@@ -2737,7 +2741,7 @@ class App(ctk.CTk):
         self.log_filter_entry.pack(side="left", padx=(0, 4))
         self.log_filter_entry.bind("<KeyRelease>", lambda e: self.apply_log_filter())
         ctk.CTkLabel(log_tools, text="高度", font=("Microsoft YaHei UI", 11)).pack(side="left", padx=(4, 2))
-        self.log_height_var = ctk.StringVar(value=str(getattr(self, "log_height_px", 90) or 90))
+        self.log_height_var = ctk.StringVar(value=str(getattr(self, "log_height_px", 120) or 120))
         self.log_height_combo = ctk.CTkComboBox(
             log_tools, values=["80", "90", "120", "160", "200", "260", "320", "400"],
             width=70, height=26, variable=self.log_height_var, command=self.on_log_height_change,
@@ -3707,9 +3711,12 @@ class App(ctk.CTk):
 
 
     def _popup_action_menu(self, title: str, actions: list, anchor_widget=None, keep_order: bool = False, two_col: bool = False):
-        """轻量二级菜单：actions = [(显示名, 回调), ...]
-        - 不用 FocusOut（Windows 上会闪退）
-        - 支持 Esc / 关闭按钮 / 点击主窗口空白处收起
+        """二级菜单规范（配置项已定型，后续菜单沿用）：
+        - 两列紧凑；添加类按字数排列
+        - 含「导入/导出/备份/恢复」的项整行置底
+        - 宽度 ≈ 文字宽度 + 1 字
+        - keep_order=True 保持顺序；--- 为分隔线
+        - 不用 FocusOut；支持 Esc / 点空白收起
         """
         try:
             old = getattr(self, "_action_menu_win", None)
@@ -4464,8 +4471,8 @@ class App(ctk.CTk):
                     "password": "",
                     "network": "tcp",
                     "security": "none",
-                    "_group": "单节点：手动添加",
-                    "group": "单节点：手动添加",
+                    "_group": "单节点：手动",
+                    "group": "单节点：手动",
                 }
                 try:
                     if not isinstance(getattr(self, "nodes", None), list):
@@ -9515,6 +9522,9 @@ class App(ctk.CTk):
                 for suf in (".yaml", ".yml", ".txt", ".json"):
                     if s.lower().endswith(suf):
                         s = s[: -len(suf)]
+                # 手动添加组固定显示为（单：手动）
+                if tag in ("单:", "单：") and s in ("手动", "手动添加", "手动添加节点"):
+                    return "（单：手动）"
                 room = max(4, limit - len(tag))
                 if len(s) > room:
                     s = s[: room - 1] + "…"
