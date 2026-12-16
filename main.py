@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.81"
+APP_VERSION = "0.29.82"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2181,21 +2181,23 @@ class App(ctk.CTk):
             sh = int(self.winfo_screenheight() or 768)
         except Exception:
             sw, sh = 1366, 768
-        # 默认窗口：宽 800–850、高 680–750（完整显示功能键与底栏）
+        # 默认窗口：按屏幕工作区比例自适应（常见桌面约 62%×78%），再夹到合理范围
         work_w = max(640, sw - 16)
         work_h = max(480, sh - 56)
-        win_w = int(min(850, max(800, min(work_w - 40, 850))))
-        win_h = int(min(750, max(680, min(work_h - 40, 750))))
-        # 小屏幕不超出工作区
-        if win_w > work_w - 16:
-            win_w = max(760, work_w - 16)
-        if win_h > work_h - 16:
-            win_h = max(600, work_h - 16)
+        win_w = int(work_w * 0.62)
+        win_h = int(work_h * 0.78)
+        win_w = max(780, min(win_w, min(920, work_w - 24)))
+        win_h = max(620, min(win_h, min(820, work_h - 24)))
+        # 超小屏再收缩，保证不超出
+        if win_w > work_w - 12:
+            win_w = max(720, work_w - 12)
+        if win_h > work_h - 12:
+            win_h = max(560, work_h - 12)
         x = max(0, (sw - win_w) // 2)
-        y = max(0, min((sh - win_h) // 2 - 10, sh - win_h - 48))
+        y = max(0, min((sh - win_h) // 2 - 8, sh - win_h - 48))
         self.geometry("%dx%d+%d+%d" % (win_w, win_h, x, y))
         self.resizable(True, True)
-        self.minsize(760, 560)
+        self.minsize(720, 520)
         self._ui_screen = (sw, sh)
 
         self.base_dir = get_base_dir()
@@ -5112,32 +5114,134 @@ class App(ctk.CTk):
         self.log("本地导入成功：%s 个节点（组：%s，已切换到该分组）" % (len(nodes), group_name))
 
     def import_config_dialog(self):
+        """导入：与导出对称，可选 URI列表 / Clash YAML / 软件备份JSON。"""
+        win = ctk.CTkToplevel(self)
+        win.title("导入节点与设置")
+        win.geometry("400x300")
+        win.transient(self)
         try:
-            from tkinter import filedialog
+            win.grab_set()
         except Exception:
-            self.log("无法打开文件对话框")
-            return
-        path = filedialog.askopenfilename(
-            title="导入节点与设置",
-            filetypes=[("JSON", "*.json"), ("All", "*.*")],
+            pass
+        ctk.CTkLabel(win, text="选择导入格式", font=("Microsoft YaHei UI", 15, "bold")).pack(
+            anchor="w", padx=18, pady=(16, 8)
         )
-        if not path:
-            return
-        try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                self.log("导入文件格式无效")
-                return
-            self.settings_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-            self.load_settings()
-            self.refresh_node_list(keep_selection=False, resort=False)
+        fmt_var = ctk.StringVar(value="URI 节点列表 (.txt)")
+        options = [
+            "URI 节点列表 (.txt)",
+            "Clash / Mihomo proxies (.yaml)",
+            "软件备份 JSON（节点+设置）",
+        ]
+        box = ctk.CTkComboBox(win, values=options, variable=fmt_var, width=340, state="readonly")
+        box.pack(padx=18, pady=6)
+        ctk.CTkLabel(
+            win,
+            text="URI：vmess/vless/trojan/ss 等链接文本\nClash：其他客户端导出的 proxies YAML\n备份 JSON：本软件完整恢复（覆盖当前设置）",
+            font=("Microsoft YaHei UI", 11),
+            text_color=("gray40", "gray60"),
+            justify="left",
+        ).pack(anchor="w", padx=18, pady=8)
+
+        def do_import():
+            fmt = fmt_var.get()
             try:
-                self.refresh_sub_select()
+                from tkinter import filedialog
+            except Exception:
+                self.log("无法打开文件对话框")
+                return
+            try:
+                win.destroy()
             except Exception:
                 pass
-            self.log(f"已导入：{path}")
-        except Exception as e:
-            self.log(f"导入失败：{e}")
+            # 备份 JSON：完整恢复
+            if "备份" in fmt or "JSON" in fmt:
+                path = filedialog.askopenfilename(
+                    title="导入备份 JSON",
+                    filetypes=[("JSON", "*.json"), ("所有文件", "*.*")],
+                )
+                if not path:
+                    return
+                try:
+                    data = json.loads(Path(path).read_text(encoding="utf-8"))
+                    if not isinstance(data, dict):
+                        self.log("导入文件格式无效（需要备份 JSON 对象）")
+                        return
+                    self.settings_path.write_text(
+                        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+                    )
+                    self.load_settings()
+                    self.refresh_node_list(keep_selection=False, resort=False)
+                    try:
+                        self.refresh_sub_select()
+                    except Exception:
+                        pass
+                    self.log("已导入备份：%s" % path)
+                except Exception as e:
+                    self.log("导入备份失败：%s" % e)
+                return
+            # URI / Clash：按节点文件导入（复用本地导入解析）
+            if "Clash" in fmt or "yaml" in fmt.lower():
+                path = filedialog.askopenfilename(
+                    title="导入 Clash YAML",
+                    filetypes=[("YAML", "*.yaml *.yml"), ("所有文件", "*.*")],
+                )
+            else:
+                path = filedialog.askopenfilename(
+                    title="导入 URI 节点列表",
+                    filetypes=[("文本", "*.txt *.list *.conf"), ("所有文件", "*.*")],
+                )
+            if not path:
+                return
+            try:
+                raw = Path(path).read_text(encoding="utf-8", errors="ignore")
+            except Exception as e:
+                self.log("读取文件失败：%s" % e)
+                return
+            try:
+                nodes = parse_nodes_any(raw)
+            except Exception as e:
+                self.log("解析失败：%s" % e)
+                return
+            if not nodes:
+                self.log("未能解析出节点，请确认文件格式与所选导入类型一致")
+                return
+            group_name = normalize_group_name(Path(path).stem[:24], local=True)
+            for n in nodes:
+                if isinstance(n, dict):
+                    n["_group"] = group_name
+                    n["group"] = group_name
+                    n["from_local"] = True
+            try:
+                if hasattr(self, "_merge_imported_nodes"):
+                    merged = self._merge_imported_nodes(nodes, group_name)
+                else:
+                    merged = (list(self.nodes or []) + list(nodes)) if self.nodes else list(nodes)
+                if merged is None:
+                    return
+                self.nodes = merged
+                try:
+                    self.active_group = group_name
+                except Exception:
+                    pass
+                self.refresh_node_list(keep_selection=False, resort=False)
+                try:
+                    self.refresh_sub_select()
+                except Exception:
+                    pass
+                try:
+                    self.save_settings()
+                except Exception:
+                    pass
+                self.log("导入成功：%s 个节点（组：%s）" % (len(nodes), group_name))
+            except Exception as e:
+                self.log("导入失败：%s" % e)
+
+        ctk.CTkButton(win, text="选择文件并导入", height=36, command=do_import).pack(
+            padx=18, pady=(12, 8), fill="x"
+        )
+        ctk.CTkButton(win, text="取消", height=32, fg_color=("gray70", "gray40"), command=win.destroy).pack(
+            padx=18, pady=(0, 16), fill="x"
+        )
 
     def fetch_rule_set_and_merge(self, url: str, kind: str = "direct"):
         url = (url or "").strip()
