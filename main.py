@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.78"
+APP_VERSION = "0.29.79"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2178,20 +2178,23 @@ class App(ctk.CTk):
             sh = int(self.winfo_screenheight() or 768)
         except Exception:
             sw, sh = 1366, 768
-        # 默认窗口：偏小完整落在屏幕内（含任务栏），一眼看全
-        work_w = max(800, sw - 24)
-        work_h = max(520, sh - 72)
-        win_w = int(min(860, work_w - 20))
-        win_h = int(min(600, work_h - 20))
-        if work_h < 700:
-            win_h = min(win_h, max(520, work_h - 40))
-        if work_w < 1000:
-            win_w = min(win_w, max(760, work_w - 40))
-        x = max(8, (sw - win_w) // 2)
-        y = max(8, (sh - win_h - 48) // 2)
+        # 默认窗口：对齐常见桌面可见区，确保底栏+设置关键项可见
+        # 任务栏按 48px 预留；高度略保守，避免被裁切
+        work_w = max(640, sw - 16)
+        work_h = max(480, sh - 56)
+        win_w = int(min(900, max(800, work_w - 36)))
+        win_h = int(min(580, max(540, work_h - 36)))
+        if work_h <= 650:
+            win_h = min(win_h, work_h - 24)
+        if work_w <= 1100:
+            win_w = min(win_w, work_w - 24)
+        win_w = max(780, min(win_w, work_w - 8))
+        win_h = max(520, min(win_h, work_h - 8))
+        x = max(0, (sw - win_w) // 2)
+        y = max(0, min((sh - win_h) // 2 - 10, sh - win_h - 48))
         self.geometry("%dx%d+%d+%d" % (win_w, win_h, x, y))
         self.resizable(True, True)
-        self.minsize(740, 500)
+        self.minsize(760, 500)
         self._ui_screen = (sw, sh)
 
         self.base_dir = get_base_dir()
@@ -2737,9 +2740,9 @@ class App(ctk.CTk):
         self.log_filter_entry.pack(side="left", padx=(0, 4))
         self.log_filter_entry.bind("<KeyRelease>", lambda e: self.apply_log_filter())
         ctk.CTkLabel(log_tools, text="高度", font=("Microsoft YaHei UI", 11)).pack(side="left", padx=(4, 2))
-        self.log_height_var = ctk.StringVar(value=str(getattr(self, "log_height_px", 120) or 120))
+        self.log_height_var = ctk.StringVar(value=str(getattr(self, "log_height_px", 90) or 90))
         self.log_height_combo = ctk.CTkComboBox(
-            log_tools, values=["120", "160", "200", "260", "320", "400", "520"],
+            log_tools, values=["80", "90", "120", "160", "200", "260", "320", "400"],
             width=70, height=26, variable=self.log_height_var, command=self.on_log_height_change,
         )
         self.log_height_combo.pack(side="left", padx=(0, 6))
@@ -3850,32 +3853,53 @@ class App(ctk.CTk):
             grid_box.pack(fill="both", expand=True)
             grid_box.grid_columnconfigure(0, weight=1)
             grid_box.grid_columnconfigure(1, weight=1)
-            r = 0
-            c = 0
-            for label, fn in actions:
-                if str(label or "").strip() == "---":
-                    # 分隔线占满整行
-                    if c != 0:
-                        r += 1
-                        c = 0
-                    sep = ctk.CTkFrame(grid_box, height=2, fg_color=("#CBD5E1", "#334155"))
-                    sep.grid(row=r, column=0, columnspan=2, sticky="ew", pady=6, padx=4)
-                    r += 1
-                    c = 0
-                    continue
-                b = ctk.CTkButton(
-                    grid_box, text="  " + str(label), height=32, anchor="w",
+
+            def _mk_btn(parent, label, fn):
+                return ctk.CTkButton(
+                    parent, text="  " + str(label), height=30, anchor="w",
                     fg_color=("#F1F5F9", "#1E293B"), text_color=("#0F172A", "#E2E8F0"),
                     hover_color=("#BFDBFE", "#1D4ED8"),
                     font=("Microsoft YaHei UI", 12),
                     corner_radius=8,
                     command=make_cmd(fn),
                 )
-                b.grid(row=r, column=c, sticky="ew", pady=3, padx=3)
-                c += 1
-                if c >= 2:
-                    c = 0
+
+            # 按 "---" 分段：每段两列排完，最后一段（导入/导出）单独置底
+            sections = []
+            cur = []
+            for label, fn in actions:
+                if str(label or "").strip() == "---":
+                    if cur:
+                        sections.append(cur)
+                        cur = []
+                    continue
+                cur.append((label, fn))
+            if cur:
+                sections.append(cur)
+
+            r = 0
+            for si, sec in enumerate(sections):
+                if si > 0:
+                    sep = ctk.CTkFrame(grid_box, height=2, fg_color=("#CBD5E1", "#334155"))
+                    sep.grid(row=r, column=0, columnspan=2, sticky="ew", pady=6, padx=4)
                     r += 1
+                # 最后一段（导入/导出）：每项占满整行，确保置底不混排
+                is_footer = (si == len(sections) - 1 and len(sec) <= 3 and
+                             any("导入" in str(x[0]) or "导出" in str(x[0]) or "备份" in str(x[0]) or "恢复" in str(x[0]) for x in sec))
+                if is_footer:
+                    for label, fn in sec:
+                        _mk_btn(grid_box, label, fn).grid(row=r, column=0, columnspan=2, sticky="ew", pady=3, padx=3)
+                        r += 1
+                else:
+                    c = 0
+                    for label, fn in sec:
+                        _mk_btn(grid_box, label, fn).grid(row=r, column=c, sticky="ew", pady=3, padx=3)
+                        c += 1
+                        if c >= 2:
+                            c = 0
+                            r += 1
+                    if c != 0:
+                        r += 1
         else:
             for label, fn in actions:
                 if str(label or "").strip() == "---":
@@ -4414,7 +4438,7 @@ class App(ctk.CTk):
 
     
     def open_config_menu(self):
-        """配置项：添加类按字数排序、两列排布；导入/导出置底。"""
+        """配置项：添加类按字数两列；导入/导出（多格式）置底整行。"""
         def _add_proto(proto):
             def _do():
                 node = {
@@ -4477,7 +4501,8 @@ class App(ctk.CTk):
             + protos
             + [("---", None)]
             + [
-                ("导出节点与设置（备份）", getattr(self, "export_full_backup", self.export_config_dialog)),
+                # 多格式导出：URI / Clash YAML / 备份 JSON
+                ("导出节点（URI / Clash / 备份）", self.export_config_dialog),
                 ("导入节点与设置（恢复）", self.import_config_dialog),
             ]
         )
