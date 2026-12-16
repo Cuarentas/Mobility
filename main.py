@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.76"
+APP_VERSION = "0.29.77"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2178,16 +2178,23 @@ class App(ctk.CTk):
             sh = int(self.winfo_screenheight() or 768)
         except Exception:
             sw, sh = 1366, 768
-        # 默认窗口随屏幕自适应，整体可缩放；minsize 保证关键控件可见
-        win_w = min(900, max(820, int(sw * 0.72)))
-        win_h = min(720, max(600, int(sh * 0.78)))
-        if sw < 1100:
-            win_w = max(780, min(win_w, sw - 48))
-        if sh < 800:
-            win_h = max(560, min(win_h, sh - 64))
+        # 默认窗口保证「一整屏可见」：宽度约 880，高度不超过工作区
+        win_w = min(880, max(800, sw - 80))
+        win_h = min(640, max(560, sh - 120))
+        if win_h > sh - 100:
+            win_h = max(520, sh - 100)
+        if win_w > sw - 40:
+            win_w = max(760, sw - 40)
         self.geometry("%dx%d" % (win_w, win_h))
         self.resizable(True, True)
-        self.minsize(780, 560)
+        self.minsize(760, 520)
+        try:
+            # 居中
+            x = max(0, (sw - win_w) // 2)
+            y = max(0, (sh - win_h) // 2 - 20)
+            self.geometry("%dx%d+%d+%d" % (win_w, win_h, x, y))
+        except Exception:
+            pass
         self._ui_screen = (sw, sh)
 
         self.base_dir = get_base_dir()
@@ -2455,7 +2462,7 @@ class App(ctk.CTk):
         self.node_menu_btn = _ico_btn(getattr(self, "_ico_node_tools", None), "工", self.open_node_menu)
         self.import_menu_btn = _ico_btn(getattr(self, "_ico_import", None), "导", self.open_import_menu)
         self.test_group_btn = _ico_btn(getattr(self, "_ico_test_group", None), "Z", self.test_current_group_thread)
-        # 原「配置项」改为 v2rayN 风格「配置项」菜单
+        # 「配置项」菜单按钮
         self.test_all_btn = _ico_btn(getattr(self, "_ico_test_all", None), "配", self.open_config_menu)
         self.start_btn = _ico_btn(getattr(self, "_ico_start", None), ">", lambda: self.start_proxy_thread(from_user=True))
         self.stop_btn = _ico_btn(getattr(self, "_ico_stop", None), "S", self.stop_proxy, stop=True)
@@ -2478,7 +2485,7 @@ class App(ctk.CTk):
             self._bind_hover_tip(self.node_menu_btn, "节点工具", delay_ms=1000)
             self._bind_hover_tip(self.import_menu_btn, "导入", delay_ms=1000)
             self._bind_hover_tip(self.test_group_btn, "测速所选分组", delay_ms=1000)
-            self._bind_hover_tip(self.test_all_btn, "测速全部", delay_ms=1000)
+            self._bind_hover_tip(self.test_all_btn, "配置项", delay_ms=1000)
             self._bind_hover_tip(self.start_btn, "启动代理", delay_ms=1000)
             self._bind_hover_tip(self.stop_btn, "停止代理", delay_ms=1000)
         except Exception:
@@ -3762,13 +3769,14 @@ class App(ctk.CTk):
         visible_n = sum(1 for a in actions if str(a[0] or "").strip() != "---")
         if two_col and visible_n >= 10:
             cols = 2
-            w = max(420, min(560, 64 + max_len * 14 * 2))
+            w = max(360, min(480, 48 + max_len * 13 * 2))
             rows_est = (visible_n + 1) // 2 + sum(1 for a in actions if str(a[0] or "").strip() == "---")
             h = 52 + 38 * max(1, rows_est)
         else:
             cols = 1
-            w = max(240, min(380, 48 + max_len * 16))
-            h = 52 + 40 * max(1, len(actions))
+            # 宽度紧贴文字，避免过宽空白
+            w = max(180, min(320, 28 + max_len * 15))
+            h = 48 + 38 * max(1, len(actions))
         try:
             if anchor_widget is not None:
                 anchor_widget.update_idletasks()
@@ -4398,7 +4406,7 @@ class App(ctk.CTk):
 
     
     def open_config_menu(self):
-        """v2rayN 风格「配置项」：导入 / 添加协议（去重，不含测速/导入设置重复项）。"""
+        """v2rayN 风格「配置项」：策略/出站 + 添加协议；导入导出放最后。二维码归入「导入」菜单。"""
         def _add_proto(proto):
             def _do():
                 node = {
@@ -4434,16 +4442,15 @@ class App(ctk.CTk):
                     pass
             return _do
 
-        items = [
-            ("从剪贴板导入分享链接", self.import_clipboard_thread),
-            ("扫描屏幕上的二维码", self.scan_screen_qr_thread),
-            ("扫描图片中的二维码", getattr(self, "scan_image_qr_thread", _todo("扫描图片中的二维码"))),
-            ("---", None),
-            ("添加自定义配置", _todo("添加自定义配置")),
+        advanced = [
             ("添加策略组", _todo("添加策略组")),
             ("添加链式代理", _todo("添加链式代理")),
+            ("添加自定义配置", _todo("添加自定义配置")),
             ("添加自定义出站", _todo("添加自定义出站")),
-            ("---", None),
+        ]
+        advanced = sorted(advanced, key=lambda a: (len(a[0]), a[0]))
+
+        protos = [
             ("添加 [VMess]", _add_proto("vmess")),
             ("添加 [VLESS]", _add_proto("vless")),
             ("添加 [Shadowsocks]", _add_proto("shadowsocks")),
@@ -4455,15 +4462,19 @@ class App(ctk.CTk):
             ("添加 [HTTP]", _add_proto("http")),
             ("添加 [TUIC]", _add_proto("tuic")),
             ("添加 [AnyTLS]", _add_proto("anytls")),
+        ]
+        protos = sorted(protos, key=lambda a: (len(a[0]), a[0]))
+
+        items = advanced + [("---", None)] + protos + [
             ("---", None),
             ("导出节点与设置（备份）", getattr(self, "export_full_backup", self.export_config_dialog)),
             ("导入节点与设置（恢复）", self.import_config_dialog),
         ]
-        self._popup_action_menu("配置项", items, getattr(self, "test_all_btn", None), keep_order=True, two_col=True)
+        # 单列、按文字宽、保持顺序
+        self._popup_action_menu("配置项", items, getattr(self, "test_all_btn", None), keep_order=True, two_col=False)
 
 
-    
-    
+
     def scan_image_qr_thread(self):
         """从图片文件识别二维码（依赖可选库时启用）。"""
         def _run():
@@ -4510,12 +4521,11 @@ class App(ctk.CTk):
                 ("从剪贴板导入", self.import_clipboard_thread),
                 ("从本地文件导入", self.import_local_nodes_dialog),
                 ("扫描屏幕二维码", self.scan_screen_qr_thread),
+                ("扫描图片二维码", getattr(self, "scan_image_qr_thread", lambda: self.log("图片扫码不可用"))),
                 ("生成节点二维码", self.show_node_qr),
-                ("导出节点与设置", self.export_config_dialog),
-                ("导入节点与设置", self.import_config_dialog),
             ],
-
             getattr(self, "import_menu_btn", None),
+            keep_order=True,
         )
 
     def open_tun_settings_dialog(self):
@@ -13920,24 +13930,14 @@ class App(ctk.CTk):
             d = ImageDraw.Draw(img)
             cx = cy = s // 2
             if kind == "test_all":
-                d.ellipse([10, 10, 54, 54], outline=(255, 255, 255, 255), width=4)
-                for ang_deg in range(0, 360, 30):
-                    a = _math.radians(ang_deg - 90)
-                    d.line(
-                        [
-                            (cx + 14 * _math.cos(a), cy + 14 * _math.sin(a)),
-                            (cx + 19 * _math.cos(a), cy + 19 * _math.sin(a)),
-                        ],
-                        fill=(255, 255, 255, 255),
-                        width=2,
-                    )
-                a = _math.radians(-40)
-                d.line(
-                    [(cx, cy), (cx + 12 * _math.cos(a), cy + 12 * _math.sin(a))],
-                    fill=(255, 255, 255, 255),
-                    width=3,
-                )
-                d.ellipse([cx - 3, cy - 3, cx + 3, cy + 3], fill=(255, 255, 255, 255))
+                # 配置项：列表菜单图标
+                try:
+                    d.rounded_rectangle([12, 12, 52, 52], radius=8, outline=(255, 255, 255, 255), width=3)
+                except Exception:
+                    d.rectangle([12, 12, 52, 52], outline=(255, 255, 255, 255), width=3)
+                for yy in (22, 32, 42):
+                    d.ellipse([18, yy - 3, 24, yy + 3], fill=(255, 255, 255, 255))
+                    d.line([(28, yy), (46, yy)], fill=(255, 255, 255, 255), width=3)
             elif kind == "test_group":
                 d.polygon(
                     [(38, 8), (18, 34), (30, 34), (24, 56), (48, 28), (34, 28)],
