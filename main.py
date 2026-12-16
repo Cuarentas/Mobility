@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.79"
+APP_VERSION = "0.29.80"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2178,23 +2178,20 @@ class App(ctk.CTk):
             sh = int(self.winfo_screenheight() or 768)
         except Exception:
             sw, sh = 1366, 768
-        # 默认窗口：对齐常见桌面可见区，确保底栏+设置关键项可见
-        # 任务栏按 48px 预留；高度略保守，避免被裁切
+        # 默认窗口：偏窄，够显示顶栏功能键即可，避免过宽
         work_w = max(640, sw - 16)
         work_h = max(480, sh - 56)
-        win_w = int(min(900, max(800, work_w - 36)))
-        win_h = int(min(580, max(540, work_h - 36)))
-        if work_h <= 650:
-            win_h = min(win_h, work_h - 24)
-        if work_w <= 1100:
-            win_w = min(win_w, work_w - 24)
-        win_w = max(780, min(win_w, work_w - 8))
-        win_h = max(520, min(win_h, work_h - 8))
+        win_w = int(min(760, max(700, work_w - 120)))
+        win_h = int(min(560, max(520, work_h - 48)))
+        if work_h <= 640:
+            win_h = min(win_h, max(500, work_h - 32))
+        if work_w <= 1000:
+            win_w = min(win_w, max(680, work_w - 80))
         x = max(0, (sw - win_w) // 2)
         y = max(0, min((sh - win_h) // 2 - 10, sh - win_h - 48))
         self.geometry("%dx%d+%d+%d" % (win_w, win_h, x, y))
         self.resizable(True, True)
-        self.minsize(760, 500)
+        self.minsize(680, 480)
         self._ui_screen = (sw, sh)
 
         self.base_dir = get_base_dir()
@@ -3765,26 +3762,36 @@ class App(ctk.CTk):
                 actions = sorted(actions, key=lambda a: (len(str(a[0] or "")), str(a[0] or "")))
         except Exception:
             actions = list(actions or [])
-        max_len = max((len(str(a[0] or "")) for a in actions if str(a[0] or "").strip() != "---"), default=8)
+        def _is_footer_label(s):
+            s = str(s or "")
+            return any(k in s for k in ("导入", "导出", "备份", "恢复"))
+
+        main_labels = [
+            str(a[0] or "") for a in actions
+            if str(a[0] or "").strip() != "---" and not _is_footer_label(a[0])
+        ]
+        max_len = max((len(x) for x in main_labels), default=8)
         visible_n = sum(1 for a in actions if str(a[0] or "").strip() != "---")
-        sep_n = sum(1 for a in actions if str(a[0] or "").strip() == "---")
-        if two_col and visible_n >= 8:
+        footer_n = sum(1 for a in actions if _is_footer_label(a[0]))
+        main_n = max(0, visible_n - footer_n)
+        if two_col and main_n >= 6:
             cols = 2
-            col_w = max(150, min(200, 24 + max_len * 14))
-            w = col_w * 2 + 28
-            rows_est = (visible_n + 1) // 2 + sep_n
-            h = 44 + 36 * max(1, rows_est)
+            # 比最长文字略宽一点（约 1 个汉字）
+            col_w = max(110, min(160, 18 + max_len * 12))
+            w = col_w * 2 + 20
+            rows_est = (main_n + 1) // 2 + 1 + footer_n  # 分段线 + 底栏
+            h = 40 + 34 * max(1, rows_est)
         else:
             cols = 1
-            w = max(180, min(300, 28 + max_len * 14))
-            h = 44 + 36 * max(1, len(actions))
+            w = max(140, min(220, 18 + max_len * 12))
+            h = 40 + 34 * max(1, len(actions))
         try:
             sh_lim = int(self.winfo_screenheight() or 800) - 80
             sw_lim = int(self.winfo_screenwidth() or 1280) - 40
         except Exception:
             sh_lim, sw_lim = 720, 1200
-        h = min(h, max(240, sh_lim))
-        w = min(w, max(200, sw_lim))
+        h = min(h, max(220, sh_lim))
+        w = min(w, max(180, sw_lim))
         try:
             if anchor_widget is not None:
                 anchor_widget.update_idletasks()
@@ -3854,52 +3861,59 @@ class App(ctk.CTk):
             grid_box.grid_columnconfigure(0, weight=1)
             grid_box.grid_columnconfigure(1, weight=1)
 
-            def _mk_btn(parent, label, fn):
-                return ctk.CTkButton(
-                    parent, text="  " + str(label), height=30, anchor="w",
+            def _mk_btn(parent, label, fn, full=False):
+                b = ctk.CTkButton(
+                    parent, text="  " + str(label), height=28, anchor="w",
                     fg_color=("#F1F5F9", "#1E293B"), text_color=("#0F172A", "#E2E8F0"),
                     hover_color=("#BFDBFE", "#1D4ED8"),
                     font=("Microsoft YaHei UI", 12),
                     corner_radius=8,
                     command=make_cmd(fn),
                 )
+                return b
 
-            # 按 "---" 分段：每段两列排完，最后一段（导入/导出）单独置底
-            sections = []
-            cur = []
+            def _is_foot(lab):
+                s = str(lab or "")
+                return any(k in s for k in ("导入", "导出", "备份", "恢复"))
+
+            main_items = []
+            foot_items = []
             for label, fn in actions:
                 if str(label or "").strip() == "---":
-                    if cur:
-                        sections.append(cur)
-                        cur = []
                     continue
-                cur.append((label, fn))
-            if cur:
-                sections.append(cur)
+                if _is_foot(label):
+                    foot_items.append((label, fn))
+                else:
+                    main_items.append((label, fn))
 
             r = 0
-            for si, sec in enumerate(sections):
-                if si > 0:
-                    sep = ctk.CTkFrame(grid_box, height=2, fg_color=("#CBD5E1", "#334155"))
-                    sep.grid(row=r, column=0, columnspan=2, sticky="ew", pady=6, padx=4)
-                    r += 1
-                # 最后一段（导入/导出）：每项占满整行，确保置底不混排
-                is_footer = (si == len(sections) - 1 and len(sec) <= 3 and
-                             any("导入" in str(x[0]) or "导出" in str(x[0]) or "备份" in str(x[0]) or "恢复" in str(x[0]) for x in sec))
-                if is_footer:
-                    for label, fn in sec:
-                        _mk_btn(grid_box, label, fn).grid(row=r, column=0, columnspan=2, sticky="ew", pady=3, padx=3)
-                        r += 1
-                else:
-                    c = 0
-                    for label, fn in sec:
-                        _mk_btn(grid_box, label, fn).grid(row=r, column=c, sticky="ew", pady=3, padx=3)
-                        c += 1
-                        if c >= 2:
-                            c = 0
-                            r += 1
+            c = 0
+            # 上一段：策略/自定义（前 4 个 advanced 之后可加分隔：按是否「添加 [」区分）
+            for idx, (label, fn) in enumerate(main_items):
+                # 在第一个「添加 [」前插入分隔（策略组区与协议区）
+                if idx > 0 and str(label).startswith("添加 [") and not str(main_items[idx - 1][0]).startswith("添加 ["):
                     if c != 0:
+                        c = 0
                         r += 1
+                    sep = ctk.CTkFrame(grid_box, height=2, fg_color=("#CBD5E1", "#334155"))
+                    sep.grid(row=r, column=0, columnspan=2, sticky="ew", pady=5, padx=4)
+                    r += 1
+                    c = 0
+                _mk_btn(grid_box, label, fn).grid(row=r, column=c, sticky="ew", pady=2, padx=2)
+                c += 1
+                if c >= 2:
+                    c = 0
+                    r += 1
+            if c != 0:
+                r += 1
+            # 底栏：导入/导出 永远整行置底
+            if foot_items:
+                sep = ctk.CTkFrame(grid_box, height=2, fg_color=("#CBD5E1", "#334155"))
+                sep.grid(row=r, column=0, columnspan=2, sticky="ew", pady=6, padx=4)
+                r += 1
+                for label, fn in foot_items:
+                    _mk_btn(grid_box, label, fn).grid(row=r, column=0, columnspan=2, sticky="ew", pady=2, padx=2)
+                    r += 1
         else:
             for label, fn in actions:
                 if str(label or "").strip() == "---":
