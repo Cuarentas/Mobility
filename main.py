@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.77"
+APP_VERSION = "0.29.78"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2178,23 +2178,20 @@ class App(ctk.CTk):
             sh = int(self.winfo_screenheight() or 768)
         except Exception:
             sw, sh = 1366, 768
-        # 默认窗口保证「一整屏可见」：宽度约 880，高度不超过工作区
-        win_w = min(880, max(800, sw - 80))
-        win_h = min(640, max(560, sh - 120))
-        if win_h > sh - 100:
-            win_h = max(520, sh - 100)
-        if win_w > sw - 40:
-            win_w = max(760, sw - 40)
-        self.geometry("%dx%d" % (win_w, win_h))
+        # 默认窗口：偏小完整落在屏幕内（含任务栏），一眼看全
+        work_w = max(800, sw - 24)
+        work_h = max(520, sh - 72)
+        win_w = int(min(860, work_w - 20))
+        win_h = int(min(600, work_h - 20))
+        if work_h < 700:
+            win_h = min(win_h, max(520, work_h - 40))
+        if work_w < 1000:
+            win_w = min(win_w, max(760, work_w - 40))
+        x = max(8, (sw - win_w) // 2)
+        y = max(8, (sh - win_h - 48) // 2)
+        self.geometry("%dx%d+%d+%d" % (win_w, win_h, x, y))
         self.resizable(True, True)
-        self.minsize(760, 520)
-        try:
-            # 居中
-            x = max(0, (sw - win_w) // 2)
-            y = max(0, (sh - win_h) // 2 - 20)
-            self.geometry("%dx%d+%d+%d" % (win_w, win_h, x, y))
-        except Exception:
-            pass
+        self.minsize(740, 500)
         self._ui_screen = (sw, sh)
 
         self.base_dir = get_base_dir()
@@ -3767,16 +3764,24 @@ class App(ctk.CTk):
             actions = list(actions or [])
         max_len = max((len(str(a[0] or "")) for a in actions if str(a[0] or "").strip() != "---"), default=8)
         visible_n = sum(1 for a in actions if str(a[0] or "").strip() != "---")
-        if two_col and visible_n >= 10:
+        sep_n = sum(1 for a in actions if str(a[0] or "").strip() == "---")
+        if two_col and visible_n >= 8:
             cols = 2
-            w = max(360, min(480, 48 + max_len * 13 * 2))
-            rows_est = (visible_n + 1) // 2 + sum(1 for a in actions if str(a[0] or "").strip() == "---")
-            h = 52 + 38 * max(1, rows_est)
+            col_w = max(150, min(200, 24 + max_len * 14))
+            w = col_w * 2 + 28
+            rows_est = (visible_n + 1) // 2 + sep_n
+            h = 44 + 36 * max(1, rows_est)
         else:
             cols = 1
-            # 宽度紧贴文字，避免过宽空白
-            w = max(180, min(320, 28 + max_len * 15))
-            h = 48 + 38 * max(1, len(actions))
+            w = max(180, min(300, 28 + max_len * 14))
+            h = 44 + 36 * max(1, len(actions))
+        try:
+            sh_lim = int(self.winfo_screenheight() or 800) - 80
+            sw_lim = int(self.winfo_screenwidth() or 1280) - 40
+        except Exception:
+            sh_lim, sw_lim = 720, 1200
+        h = min(h, max(240, sh_lim))
+        w = min(w, max(200, sw_lim))
         try:
             if anchor_widget is not None:
                 anchor_widget.update_idletasks()
@@ -3806,8 +3811,11 @@ class App(ctk.CTk):
         head.pack_propagate(False)
         ctk.CTkLabel(head, text=title, font=("Microsoft YaHei UI", 13, "bold"),
                      text_color=("#0F172A", "#F8FAFC")).pack(side="left", padx=12, pady=6)
-        box = ctk.CTkFrame(win, fg_color="transparent")
-        box.pack(fill="both", expand=True, padx=12, pady=(8, 12))
+        try:
+            box = ctk.CTkScrollableFrame(win, fg_color="transparent", height=max(120, int(h) - 52))
+        except Exception:
+            box = ctk.CTkFrame(win, fg_color="transparent")
+        box.pack(fill="both", expand=True, padx=10, pady=(6, 10))
 
         def dismiss():
             try:
@@ -4406,7 +4414,7 @@ class App(ctk.CTk):
 
     
     def open_config_menu(self):
-        """v2rayN 风格「配置项」：策略/出站 + 添加协议；导入导出放最后。二维码归入「导入」菜单。"""
+        """配置项：添加类按字数排序、两列排布；导入/导出置底。"""
         def _add_proto(proto):
             def _do():
                 node = {
@@ -4442,15 +4450,14 @@ class App(ctk.CTk):
                     pass
             return _do
 
-        advanced = [
+        advanced = sorted([
             ("添加策略组", _todo("添加策略组")),
             ("添加链式代理", _todo("添加链式代理")),
             ("添加自定义配置", _todo("添加自定义配置")),
             ("添加自定义出站", _todo("添加自定义出站")),
-        ]
-        advanced = sorted(advanced, key=lambda a: (len(a[0]), a[0]))
+        ], key=lambda a: (len(a[0]), a[0]))
 
-        protos = [
+        protos = sorted([
             ("添加 [VMess]", _add_proto("vmess")),
             ("添加 [VLESS]", _add_proto("vless")),
             ("添加 [Shadowsocks]", _add_proto("shadowsocks")),
@@ -4462,16 +4469,24 @@ class App(ctk.CTk):
             ("添加 [HTTP]", _add_proto("http")),
             ("添加 [TUIC]", _add_proto("tuic")),
             ("添加 [AnyTLS]", _add_proto("anytls")),
-        ]
-        protos = sorted(protos, key=lambda a: (len(a[0]), a[0]))
+        ], key=lambda a: (len(a[0]), a[0]))
 
-        items = advanced + [("---", None)] + protos + [
-            ("---", None),
-            ("导出节点与设置（备份）", getattr(self, "export_full_backup", self.export_config_dialog)),
-            ("导入节点与设置（恢复）", self.import_config_dialog),
-        ]
-        # 单列、按文字宽、保持顺序
-        self._popup_action_menu("配置项", items, getattr(self, "test_all_btn", None), keep_order=True, two_col=False)
+        items = (
+            advanced
+            + [("---", None)]
+            + protos
+            + [("---", None)]
+            + [
+                ("导出节点与设置（备份）", getattr(self, "export_full_backup", self.export_config_dialog)),
+                ("导入节点与设置（恢复）", self.import_config_dialog),
+            ]
+        )
+        self._popup_action_menu(
+            "配置项", items,
+            getattr(self, "test_all_btn", None),
+            keep_order=True,
+            two_col=True,
+        )
 
 
 
