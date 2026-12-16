@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.82"
+APP_VERSION = "0.29.83"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2181,24 +2181,42 @@ class App(ctk.CTk):
             sh = int(self.winfo_screenheight() or 768)
         except Exception:
             sw, sh = 1366, 768
-        # 默认窗口：按屏幕工作区比例自适应（常见桌面约 62%×78%），再夹到合理范围
-        work_w = max(640, sw - 16)
-        work_h = max(480, sh - 56)
-        win_w = int(work_w * 0.62)
-        win_h = int(work_h * 0.78)
-        win_w = max(780, min(win_w, min(920, work_w - 24)))
-        win_h = max(620, min(win_h, min(820, work_h - 24)))
-        # 超小屏再收缩，保证不超出
-        if win_w > work_w - 12:
-            win_w = max(720, work_w - 12)
-        if win_h > work_h - 12:
-            win_h = max(560, work_h - 12)
-        x = max(0, (sw - win_w) // 2)
-        y = max(0, min((sh - win_h) // 2 - 8, sh - win_h - 48))
+        # 使用 Windows 工作区（排除任务栏），保证整窗可见
+        wx, wy, work_w, work_h = 0, 0, max(640, sw - 8), max(480, sh - 48)
+        try:
+            import ctypes
+            class _RECT(ctypes.Structure):
+                _fields_ = [
+                    ("left", ctypes.c_long), ("top", ctypes.c_long),
+                    ("right", ctypes.c_long), ("bottom", ctypes.c_long),
+                ]
+            _rc = _RECT()
+            # SPI_GETWORKAREA = 0x0030
+            if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(_rc), 0):
+                wx, wy = int(_rc.left), int(_rc.top)
+                work_w = max(640, int(_rc.right - _rc.left))
+                work_h = max(480, int(_rc.bottom - _rc.top))
+        except Exception:
+            pass
+        # 目标尺寸对齐「完整可见」参考（约 860×660），仅在工作区不够时缩小
+        win_w, win_h = 860, 660
+        margin = 16
+        if win_w > work_w - margin:
+            win_w = max(720, work_w - margin)
+        if win_h > work_h - margin:
+            win_h = max(560, work_h - margin)
+        # 居中且四边都在工作区内
+        x = int(wx + max(0, (work_w - win_w) // 2))
+        y = int(wy + max(0, (work_h - win_h) // 2))
+        if x + win_w > wx + work_w:
+            x = max(wx, wx + work_w - win_w)
+        if y + win_h > wy + work_h:
+            y = max(wy, wy + work_h - win_h)
         self.geometry("%dx%d+%d+%d" % (win_w, win_h, x, y))
         self.resizable(True, True)
-        self.minsize(720, 520)
+        self.minsize(700, 520)
         self._ui_screen = (sw, sh)
+        self._ui_work = (wx, wy, work_w, work_h)
 
         self.base_dir = get_base_dir()
         self.core_dir = self.base_dir / "core"
