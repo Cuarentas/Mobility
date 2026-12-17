@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.93"
+APP_VERSION = "0.29.94"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2362,7 +2362,7 @@ class App(ctk.CTk):
 
         row1 = ctk.CTkFrame(left_col, fg_color="transparent")
         row1.pack(fill="x", pady=(0, 6))
-        # 订阅下拉后台维护；搜索 + URL 同款样式，右缘对齐下一排「13」下拉框
+        # 订阅下拉后台维护；搜索加长、URL 右缘对齐「13」下拉；两栏同高同色同字
         self.sub_select = ctk.CTkComboBox(
             row1, width=120, height=32, values=["（无订阅）"], state="readonly",
             command=self.on_sub_select
@@ -2370,42 +2370,36 @@ class App(ctk.CTk):
         self.sub_select.set("（无订阅）")
         _field_fg = ("#F1F5F9", "#1E293B")
         _field_bd = ("#CBD5E1", "#334155")
-        # 节点搜索（加长，与 URL 同色同框）
+        _field_font = ("Microsoft YaHei UI", 12)
+        # 节点搜索：加长到约截图红框宽度
         self.search_box = ctk.CTkFrame(
-            row1, height=32, corner_radius=6,
+            row1, width=230, height=32, corner_radius=6,
             fg_color=_field_fg, border_width=1, border_color=_field_bd,
         )
-        self.search_box.pack(side="left", padx=(0, 6))
+        self.search_box.pack(side="left", padx=(0, 8))
         self.search_box.pack_propagate(False)
-        try:
-            self.search_box.configure(width=168)
-        except Exception:
-            pass
         self.filter_entry = ctk.CTkEntry(
             self.search_box, height=28, border_width=0,
             fg_color="transparent", placeholder_text="节点搜索",
-            font=("Microsoft YaHei UI", 12),
+            font=_field_font,
         )
-        self.filter_entry.pack(side="left", fill="x", expand=True, padx=(8, 8), pady=2)
+        self.filter_entry.pack(side="left", fill="both", expand=True, padx=8, pady=2)
         try:
             self.filter_entry.bind("<Return>", lambda e: self._search_enter())
             self.filter_entry.bind("<Escape>", lambda e: self.clear_node_filter())
         except Exception:
             pass
-        # 订阅 URL：前段让给搜索，右缘对齐「13」灰色下拉右缘
+        # 订阅 URL：前段让位给搜索，右缘对齐下一排「13」灰色下拉右缘
         self.url_box = ctk.CTkFrame(
-            row1, height=32, corner_radius=6,
+            row1, width=470, height=32, corner_radius=6,
             fg_color=_field_fg, border_width=1, border_color=_field_bd,
         )
         self.url_box.pack(side="left", padx=(0, 6))
         self.url_box.pack_propagate(False)
-        try:
-            self.url_box.configure(width=500)
-        except Exception:
-            pass
         self.entry = ctk.CTkEntry(
             self.url_box, height=28, border_width=0,
             fg_color="transparent", placeholder_text="订阅 URL 或节点链接",
+            font=_field_font,
         )
         self.entry.pack(side="left", fill="x", expand=True, padx=(8, 0), pady=2)
         self.clear_url_btn = ctk.CTkButton(
