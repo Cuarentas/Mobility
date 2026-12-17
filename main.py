@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.90"
+APP_VERSION = "0.29.91"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2182,14 +2182,14 @@ class App(ctk.CTk):
         except Exception:
             sw, sh = 1366, 768
         self._ui_screen = (sw, sh)
-        # 固定默认 950×800（1920×1080 @100%/125%；启动后不再自动改尺寸）
-        self._preferred_win = (950, 800)
+        # 固定默认 980×780（1920×1080 @100%/125%；启动后不再自动改尺寸）
+        self._preferred_win = (980, 780)
         win_w, win_h = self._preferred_win
         x = max(0, (sw - win_w) // 2)
         y = max(0, min(20, (sh - win_h) // 2))
         self.geometry("%dx%d+%d+%d" % (win_w, win_h, x, y))
         self.resizable(True, True)
-        self.minsize(900, 680)
+        self.minsize(920, 680)
 
         self.base_dir = get_base_dir()
         self.core_dir = self.base_dir / "core"
@@ -2362,23 +2362,34 @@ class App(ctk.CTk):
 
         row1 = ctk.CTkFrame(left_col, fg_color="transparent")
         row1.pack(fill="x", pady=(0, 6))
-        ctk.CTkLabel(row1, text="订阅", font=("Microsoft YaHei UI", 13, "bold")).pack(side="left")
+        # 订阅下拉改到后台维护（分组页签已承担切换）；此处改为实用「搜索节点」
         self.sub_select = ctk.CTkComboBox(
             row1, width=120, height=32, values=["（无订阅）"], state="readonly",
             command=self.on_sub_select
         )
         self.sub_select.set("（无订阅）")
-        self.sub_select.pack(side="left", padx=(6, 4))
+        # 不 pack：仅供内部 refresh_sub_select / 命名逻辑使用
+        ctk.CTkLabel(row1, text="搜索", font=("Microsoft YaHei UI", 13, "bold")).pack(side="left")
+        self.filter_entry = ctk.CTkEntry(
+            row1, width=120, height=32, placeholder_text="节点关键字",
+            font=("Microsoft YaHei UI", 12),
+        )
+        self.filter_entry.pack(side="left", padx=(6, 4))
+        try:
+            self.filter_entry.bind("<Return>", lambda e: self.apply_node_filter())
+            self.filter_entry.bind("<Escape>", lambda e: self.clear_node_filter())
+        except Exception:
+            pass
         self.url_box = ctk.CTkFrame(
             row1, height=32, corner_radius=6,
             fg_color=("#F1F5F9", "#1E293B"), border_width=1,
             border_color=("#CBD5E1", "#334155"),
         )
-        # 右缘与下一排「字体」对齐：固定宽度，不随窗口拉长
+        # 右缘对齐下一排「字体 13」数字右缘（固定宽度）
         self.url_box.pack(side="left", padx=(4, 6))
         self.url_box.pack_propagate(False)
         try:
-            self.url_box.configure(width=600)
+            self.url_box.configure(width=640)
         except Exception:
             pass
         self.entry = ctk.CTkEntry(
@@ -9275,11 +9286,12 @@ class App(ctk.CTk):
     def apply_node_filter(self):
         try:
             fe = getattr(self, "filter_entry", None)
-            self.filter_text = fe.get() if fe is not None else ""
+            self.filter_text = (fe.get() if fe is not None else "") or ""
         except Exception:
             self.filter_text = ""
         self.refresh_node_list(keep_selection=True)
-        self.filter_text = ""
+        if self.filter_text.strip():
+            self.log(f"节点搜索：{self.filter_text.strip()}")
 
     def clear_node_filter(self):
         if hasattr(self, "filter_entry"):
