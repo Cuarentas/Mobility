@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.87"
+APP_VERSION = "0.29.88"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2182,14 +2182,14 @@ class App(ctk.CTk):
         except Exception:
             sw, sh = 1366, 768
         self._ui_screen = (sw, sh)
-        # 固定默认窗口（按 1920×1080：100% 与 125% 缩放均可完整显示，启动后不再自动改尺寸）
-        self._preferred_win = (1000, 680)
+        # 固定默认 900×750（1920×1080 @100%/125%；启动后不再自动改尺寸）
+        self._preferred_win = (900, 750)
         win_w, win_h = self._preferred_win
         x = max(0, (sw - win_w) // 2)
-        y = max(0, min(32, (sh - win_h) // 2))
+        y = max(0, min(24, (sh - win_h) // 2))
         self.geometry("%dx%d+%d+%d" % (win_w, win_h, x, y))
         self.resizable(True, True)
-        self.minsize(900, 600)
+        self.minsize(880, 640)
 
         self.base_dir = get_base_dir()
         self.core_dir = self.base_dir / "core"
@@ -2369,13 +2369,9 @@ class App(ctk.CTk):
             fg_color=("#F1F5F9", "#1E293B"), border_width=1,
             border_color=("#CBD5E1", "#334155"),
         )
-        # 与下一排控件大致同长，不拉满到右侧图标
-        self.url_box.pack(side="left", padx=(4, 12))
+        # 与下一排（并发…字体）同属 left_col，expand 后右缘对齐
+        self.url_box.pack(side="left", fill="x", expand=True, padx=(4, 6))
         self.url_box.pack_propagate(False)
-        try:
-            self.url_box.configure(width=460)
-        except Exception:
-            pass
         self.entry = ctk.CTkEntry(
             self.url_box, height=28, border_width=0,
             fg_color="transparent", placeholder_text="订阅 URL 或节点链接",
@@ -2819,8 +2815,9 @@ class App(ctk.CTk):
                 pass
 
         self.log("Mobility 已启动")
+        self._ui_ready = True
         try:
-            # 不再定时/反复改窗口尺寸（最小化恢复也不重刷 geometry）
+            # 不再定时/反复改窗口尺寸
             self.after(500, self.refresh_status_bar)
             self.after(3000, self._status_bar_tick)
         except Exception:
@@ -8527,77 +8524,46 @@ class App(ctk.CTk):
             pass
 
     def _on_window_map(self, event=None):
-        """最小化恢复：修复 CustomTkinter/Treeview 黑屏。"""
+        """最小化恢复：轻量重绘，避免黑屏/卡顿（不改 geometry、不做半透明闪烁）。"""
         try:
             if event is not None and getattr(event, "widget", None) is not self:
                 return
         except Exception:
             return
+        # 忽略初始化阶段的 Map
+        if not getattr(self, "_ui_ready", False):
+            return
         if getattr(self, "_map_busy", False):
             return
         self._map_busy = True
-        try:
-            self._restoring_window = True
-            self._suspend_ui_refresh = True
-        except Exception:
-            pass
 
-        def _paint(step=0):
+        def _finish():
             try:
-                if step == 0:
+                self._map_busy = False
+            except Exception:
+                pass
+
+        def _light_refresh():
+            try:
+                if hasattr(self, "tree") and self.tree is not None:
                     try:
-                        self.update_idletasks()
+                        self.tree.update_idletasks()
                     except Exception:
                         pass
-                    try:
-                        # 仅重绘，不改 geometry（避免最小化恢复后窗口被刷乱）
-                        self.update_idletasks()
-                    except Exception:
-                        pass
-                    try:
-                        self.after(30, lambda: _paint(1))
-                    except Exception:
-                        _paint(1)
-                    return
-                if step == 1:
-                    try:
-                        if hasattr(self, "tree") and self.tree is not None:
-                            self.tree.update()
-                    except Exception:
-                        pass
-                    try:
-                        self._update_run_button_visual()
-                    except Exception:
-                        pass
-                    try:
-                        self._update_status_bar()
-                    except Exception:
-                        pass
-                    try:
-                        self.attributes("-alpha", 0.99)
-                        self.after(20, lambda: self.attributes("-alpha", 1.0))
-                    except Exception:
-                        pass
-                    try:
-                        self.lift()
-                        self.focus_force()
-                    except Exception:
-                        pass
-            finally:
-                if step >= 1:
-                    try:
-                        self._restoring_window = False
-                        self._suspend_ui_refresh = False
-                        self._map_busy = False
-                    except Exception:
-                        pass
+                self.update_idletasks()
+            except Exception:
+                pass
+            try:
+                self.after(80, _finish)
+            except Exception:
+                _finish()
 
         try:
-            self.after(10, lambda: _paint(0))
+            self.after(20, _light_refresh)
         except Exception:
-            _paint(0)
+            _finish()
 
-
+    
     def _on_window_unmap(self, event=None):
         try:
             if event is not None and getattr(event, "widget", None) is not self:
