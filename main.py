@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.85"
+APP_VERSION = "0.29.86"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2182,14 +2182,14 @@ class App(ctk.CTk):
         except Exception:
             sw, sh = 1366, 768
         self._ui_screen = (sw, sh)
-        # 初始尺寸；完整 UI 构建后再强制套用（见 _ensure_window_in_workarea）
-        self._preferred_win = (840, 600)
+        # 初始尺寸对齐完整可见布局（顶栏8键+设置栏+日志+状态栏），构建后再强制套用
+        self._preferred_win = (1020, 700)
         win_w, win_h = self._preferred_win
         x = max(0, (sw - win_w) // 2)
         y = max(0, min(40, (sh - win_h) // 2))
         self.geometry("%dx%d+%d+%d" % (win_w, win_h, x, y))
         self.resizable(True, True)
-        self.minsize(700, 500)
+        self.minsize(900, 600)
 
         self.base_dir = get_base_dir()
         self.core_dir = self.base_dir / "core"
@@ -3740,15 +3740,17 @@ class App(ctk.CTk):
         except Exception:
             pass
         wx, wy, work_w, work_h = self._get_work_area_px()
-        pref_w, pref_h = getattr(self, "_preferred_win", (840, 600))
+        pref_w, pref_h = getattr(self, "_preferred_win", (1020, 700))
         margin = 10
-        max_w = max(700, work_w - margin * 2)
-        max_h = max(500, work_h - margin * 2)
+        max_w = max(900, work_w - margin * 2)
+        max_h = max(600, work_h - margin * 2)
         new_w = min(pref_w, max_w)
         new_h = min(pref_h, max_h)
         # 工作区较矮时再压一档，保证底栏可见
-        if new_h > int(work_h * 0.88):
-            new_h = max(500, int(work_h * 0.88))
+        if new_h > int(work_h * 0.90):
+            new_h = max(600, int(work_h * 0.90))
+        if new_w > int(work_w * 0.92):
+            new_w = max(900, int(work_w * 0.92))
         new_x = int(wx + max(0, (work_w - new_w) // 2))
         new_y = int(wy + max(0, (work_h - new_h) // 2))
         if new_y + new_h > wy + work_h - margin:
