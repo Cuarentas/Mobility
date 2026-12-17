@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.92"
+APP_VERSION = "0.29.93"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2362,32 +2362,45 @@ class App(ctk.CTk):
 
         row1 = ctk.CTkFrame(left_col, fg_color="transparent")
         row1.pack(fill="x", pady=(0, 6))
-        # 订阅下拉后台维护；搜索栏仅占位提示
+        # 订阅下拉后台维护；搜索 + URL 同款样式，右缘对齐下一排「13」下拉框
         self.sub_select = ctk.CTkComboBox(
             row1, width=120, height=32, values=["（无订阅）"], state="readonly",
             command=self.on_sub_select
         )
         self.sub_select.set("（无订阅）")
+        _field_fg = ("#F1F5F9", "#1E293B")
+        _field_bd = ("#CBD5E1", "#334155")
+        # 节点搜索（加长，与 URL 同色同框）
+        self.search_box = ctk.CTkFrame(
+            row1, height=32, corner_radius=6,
+            fg_color=_field_fg, border_width=1, border_color=_field_bd,
+        )
+        self.search_box.pack(side="left", padx=(0, 6))
+        self.search_box.pack_propagate(False)
+        try:
+            self.search_box.configure(width=168)
+        except Exception:
+            pass
         self.filter_entry = ctk.CTkEntry(
-            row1, width=118, height=32, placeholder_text="节点搜索",
+            self.search_box, height=28, border_width=0,
+            fg_color="transparent", placeholder_text="节点搜索",
             font=("Microsoft YaHei UI", 12),
         )
-        self.filter_entry.pack(side="left", padx=(0, 6))
+        self.filter_entry.pack(side="left", fill="x", expand=True, padx=(8, 8), pady=2)
         try:
             self.filter_entry.bind("<Return>", lambda e: self._search_enter())
             self.filter_entry.bind("<Escape>", lambda e: self.clear_node_filter())
         except Exception:
             pass
+        # 订阅 URL：前段让给搜索，右缘对齐「13」灰色下拉右缘
         self.url_box = ctk.CTkFrame(
             row1, height=32, corner_radius=6,
-            fg_color=("#F1F5F9", "#1E293B"), border_width=1,
-            border_color=("#CBD5E1", "#334155"),
+            fg_color=_field_fg, border_width=1, border_color=_field_bd,
         )
-        # 右缘对齐下一排「13」，避免挤占右侧图标
-        self.url_box.pack(side="left", padx=(4, 6))
+        self.url_box.pack(side="left", padx=(0, 6))
         self.url_box.pack_propagate(False)
         try:
-            self.url_box.configure(width=560)
+            self.url_box.configure(width=500)
         except Exception:
             pass
         self.entry = ctk.CTkEntry(
