@@ -157,8 +157,12 @@ jobs:
 
       - name: Download Xray-core and geo data
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = "Stop"
+          $GhHeaders = @{ "User-Agent" = "Mobility-Build"; "Accept" = "application/vnd.github+json" }
+          if ($env:GITHUB_TOKEN) { $GhHeaders["Authorization"] = "Bearer $($env:GITHUB_TOKEN)" }
           New-Item -ItemType Directory -Path "core" -Force | Out-Null
           New-Item -ItemType Directory -Path "core-cache" -Force | Out-Null
 
@@ -199,7 +203,7 @@ jobs:
           if (-not ((Test-Path "core-cache\sing-box.exe") -and ((Get-Item "core-cache\sing-box.exe").Length -gt 1000))) {
             Write-Host "resolving sing-box latest..."
             $api = "https://api.github.com/repos/SagerNet/sing-box/releases/latest"
-            $rel = Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "Mobility-Build" }
+            $rel = Invoke-RestMethod -Uri $api -Headers $GhHeaders
             $asset = $rel.assets | Where-Object { $_.name -match "windows-amd64\.zip$" -and $_.name -notmatch "cgo" } | Select-Object -First 1
             if (-not $asset) { $asset = $rel.assets | Where-Object { $_.name -match "windows-amd64" -and $_.name -like "*.zip" } | Select-Object -First 1 }
             if (-not $asset) { throw "sing-box windows-amd64 asset not found" }
@@ -219,7 +223,7 @@ jobs:
           if (-not ((Test-Path "core-cache\mihomo.exe") -and ((Get-Item "core-cache\mihomo.exe").Length -gt 1000))) {
             Write-Host "resolving mihomo latest..."
             $mapi = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
-            $mrel = Invoke-RestMethod -Uri $mapi -Headers @{ "User-Agent" = "Mobility-Build" }
+            $mrel = Invoke-RestMethod -Uri $mapi -Headers $GhHeaders
             $masset = $mrel.assets | Where-Object { $_.name -match '^mihomo-windows-amd64-compatible' -and $_.name -like '*.zip' } | Select-Object -First 1
             if (-not $masset) { $masset = $mrel.assets | Where-Object { $_.name -match '^mihomo-windows-amd64-v[\d.]+\.zip$' } | Select-Object -First 1 }
             if (-not $masset) { $masset = $mrel.assets | Where-Object { $_.name -match 'windows-amd64' -and $_.name -like '*.zip' -and $_.name -notmatch 'go120' } | Select-Object -First 1 }
@@ -247,17 +251,31 @@ jobs:
             Write-Host "OK $f $((Get-Item $fp).Length)"
           }
           
-          # Hysteria2 第四核心
+          # Hysteria2 第四核心（API 限流时回退直链，失败不中断构建）
           if (-not ((Test-Path "core-cache\hysteria.exe") -and ((Get-Item "core-cache\hysteria.exe").Length -gt 1000))) {
             Write-Host "resolving hysteria latest..."
-            $hapi = "https://api.github.com/repos/apernet/hysteria/releases/latest"
-            $hrel = Invoke-RestMethod -Uri $hapi -Headers @{ "User-Agent" = "Mobility-Build" }
-            $hasset = $hrel.assets | Where-Object { $_.name -match "windows-amd64\.exe$" } | Select-Object -First 1
-            if (-not $hasset) { $hasset = $hrel.assets | Where-Object { $_.name -match "windows-amd64" } | Select-Object -First 1 }
-            if ($hasset) {
-              Write-Host "hysteria asset: $($hasset.name)"
-              & curl.exe -L --fail --retry 2 -A "Mozilla/5.0" -o "core-cache\hysteria.exe" $hasset.browser_download_url
-            } else { Write-Host "hysteria asset not found, skip" }
+            $hurl = $null
+            try {
+              $hapi = "https://api.github.com/repos/apernet/hysteria/releases/latest"
+              $hrel = Invoke-RestMethod -Uri $hapi -Headers $GhHeaders
+              $hasset = $hrel.assets | Where-Object { $_.name -match "windows-amd64\.exe$" } | Select-Object -First 1
+              if (-not $hasset) { $hasset = $hrel.assets | Where-Object { $_.name -match "windows-amd64" } | Select-Object -First 1 }
+              if ($hasset) {
+                Write-Host "hysteria asset: $($hasset.name)"
+                $hurl = $hasset.browser_download_url
+              }
+            } catch {
+              Write-Host "hysteria API failed: $($_.Exception.Message)"
+            }
+            if (-not $hurl) {
+              $hurl = "https://github.com/apernet/hysteria/releases/latest/download/hysteria-windows-amd64.exe"
+              Write-Host "hysteria fallback: $hurl"
+            }
+            try {
+              & curl.exe -L --fail --retry 3 --retry-delay 2 -A "Mozilla/5.0" -o "core-cache\hysteria.exe" $hurl
+            } catch {
+              Write-Host "hysteria download failed, continue without it: $($_.Exception.Message)"
+            }
           }
           if (Test-Path "core-cache\hysteria.exe") {
             Copy-Item "core-cache\hysteria.exe" "core\hysteria.exe" -Force
