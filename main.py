@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.91"
+APP_VERSION = "0.29.92"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2362,21 +2362,19 @@ class App(ctk.CTk):
 
         row1 = ctk.CTkFrame(left_col, fg_color="transparent")
         row1.pack(fill="x", pady=(0, 6))
-        # 订阅下拉改到后台维护（分组页签已承担切换）；此处改为实用「搜索节点」
+        # 订阅下拉后台维护；搜索栏仅占位提示
         self.sub_select = ctk.CTkComboBox(
             row1, width=120, height=32, values=["（无订阅）"], state="readonly",
             command=self.on_sub_select
         )
         self.sub_select.set("（无订阅）")
-        # 不 pack：仅供内部 refresh_sub_select / 命名逻辑使用
-        ctk.CTkLabel(row1, text="搜索", font=("Microsoft YaHei UI", 13, "bold")).pack(side="left")
         self.filter_entry = ctk.CTkEntry(
-            row1, width=120, height=32, placeholder_text="节点关键字",
+            row1, width=118, height=32, placeholder_text="节点搜索",
             font=("Microsoft YaHei UI", 12),
         )
-        self.filter_entry.pack(side="left", padx=(6, 4))
+        self.filter_entry.pack(side="left", padx=(0, 6))
         try:
-            self.filter_entry.bind("<Return>", lambda e: self.apply_node_filter())
+            self.filter_entry.bind("<Return>", lambda e: self._search_enter())
             self.filter_entry.bind("<Escape>", lambda e: self.clear_node_filter())
         except Exception:
             pass
@@ -2385,11 +2383,11 @@ class App(ctk.CTk):
             fg_color=("#F1F5F9", "#1E293B"), border_width=1,
             border_color=("#CBD5E1", "#334155"),
         )
-        # 右缘对齐下一排「字体 13」数字右缘（固定宽度）
+        # 右缘对齐下一排「13」，避免挤占右侧图标
         self.url_box.pack(side="left", padx=(4, 6))
         self.url_box.pack_propagate(False)
         try:
-            self.url_box.configure(width=640)
+            self.url_box.configure(width=560)
         except Exception:
             pass
         self.entry = ctk.CTkEntry(
@@ -9283,6 +9281,19 @@ class App(ctk.CTk):
             pass
         return "break"
 
+    def _search_enter(self):
+        """回车搜索后清空输入框，方便再次搜索。"""
+        try:
+            self.apply_node_filter()
+        except Exception:
+            pass
+        try:
+            fe = getattr(self, "filter_entry", None)
+            if fe is not None:
+                fe.delete(0, "end")
+        except Exception:
+            pass
+
     def apply_node_filter(self):
         try:
             fe = getattr(self, "filter_entry", None)
@@ -15239,30 +15250,50 @@ class App(ctk.CTk):
         except Exception:
             pass
         def _cleanup():
+            # 快速路径：先杀本进程核心并还原系统代理，避免 stop_proxy 长等待影响退出
             try:
-                if getattr(self, "is_running", False):
-                    self.stop_proxy(restore_sysproxy=True)
-                else:
-                    try:
-                        self.set_system_proxy(False)
-                    except Exception:
-                        pass
-                    try:
-                        self.restore_proxy_backup()
-                    except Exception:
-                        pass
+                self.is_running = False
             except Exception:
                 pass
+            try:
+                self._kill_our_core_processes()
+            except Exception:
+                pass
+            try:
+                for attr in ("xray_process", "singbox_process", "mihomo_process", "hysteria_process"):
+                    proc = getattr(self, attr, None)
+                    if proc is not None:
+                        try:
+                            if proc.poll() is None:
+                                proc.kill()
+                        except Exception:
+                            pass
+                        try:
+                            setattr(self, attr, None)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            try:
+                # 还原系统代理，避免影响 v2rayN 等
+                self.restore_proxy_backup()
+            except Exception:
+                try:
+                    self.set_system_proxy(False)
+                except Exception:
+                    pass
             try:
                 self._force_clear_our_proxy_if_stale()
             except Exception:
                 pass
             try:
-                flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-                try:
-                    self._kill_our_core_processes()
-                except Exception:
-                    pass
+                import keyboard
+                keyboard.unhook_all_hotkeys()
+            except Exception:
+                pass
+            try:
+                if getattr(self, "tray_icon", None) is not None:
+                    self.tray_icon.stop()
             except Exception:
                 pass
             try:
@@ -15274,8 +15305,8 @@ class App(ctk.CTk):
                     pass
         try:
             Thread(target=_cleanup, daemon=True).start()
-            # 最多再等 1.2s 后强制销毁
-            self.after(1200, lambda: self.destroy())
+            # 快速退出：300ms 后强制销毁（清理在后台线程继续）
+            self.after(300, lambda: self.destroy())
         except Exception:
             try:
                 self.destroy()
