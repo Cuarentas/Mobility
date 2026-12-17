@@ -53,7 +53,7 @@ DEFAULT_TUN_SETTINGS = {
     "interface_name": "Mobility0",
 }
 
-CORE_OPTIONS = ["自动", "Xray", "sing-box", "Mihomo"]
+CORE_OPTIONS = ["自动", "Xray", "sing-box", "Mihomo", "Hysteria"]
 CORE_PROTOCOLS = ["vmess", "vless", "trojan", "shadowsocks", "socks", "http", "hysteria2", "tuic", "masque", "anytls", "wireguard"]
 # 默认「自动」：仅在选自动时由软件推荐；用户指定 Xray/sing-box/Mihomo 则严格使用
 DEFAULT_CORE_MAP = {p: "自动" for p in CORE_PROTOCOLS}
@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.88"
+APP_VERSION = "0.29.89"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2182,14 +2182,14 @@ class App(ctk.CTk):
         except Exception:
             sw, sh = 1366, 768
         self._ui_screen = (sw, sh)
-        # 固定默认 900×750（1920×1080 @100%/125%；启动后不再自动改尺寸）
-        self._preferred_win = (900, 750)
+        # 固定默认 950×750（1920×1080 @100%/125%；启动后不再自动改尺寸）
+        self._preferred_win = (950, 750)
         win_w, win_h = self._preferred_win
         x = max(0, (sw - win_w) // 2)
         y = max(0, min(24, (sh - win_h) // 2))
         self.geometry("%dx%d+%d+%d" % (win_w, win_h, x, y))
         self.resizable(True, True)
-        self.minsize(880, 640)
+        self.minsize(900, 640)
 
         self.base_dir = get_base_dir()
         self.core_dir = self.base_dir / "core"
@@ -2245,10 +2245,15 @@ class App(ctk.CTk):
         self.tray_show_speed = False  # 托盘标题显示上传下载
         self.font_size = 13
         self.hotkey_toggle = ""
-        self.hotkey_proxy = ""
+        self.hotkey_proxy = ""  # 兼容旧版「启停」
+        self.hotkey_start = ""
+        self.hotkey_stop = ""
         self.hotkey_clear_proxy = ""
         self.hotkey_set_proxy = ""
         self.hotkey_pac = ""
+        self.hotkey_clipboard = ""
+        self.hotkey_scan_screen = ""
+        self.hotkey_test_group = ""
         self.proxy_mode = PROXY_MODE_DEFAULT
         self.close_to_tray = False
         self.auto_start = False
@@ -2369,9 +2374,13 @@ class App(ctk.CTk):
             fg_color=("#F1F5F9", "#1E293B"), border_width=1,
             border_color=("#CBD5E1", "#334155"),
         )
-        # 与下一排（并发…字体）同属 left_col，expand 后右缘对齐
-        self.url_box.pack(side="left", fill="x", expand=True, padx=(4, 6))
+        # 右缘与下一排「字体」对齐：固定宽度，不随窗口拉长
+        self.url_box.pack(side="left", padx=(4, 6))
         self.url_box.pack_propagate(False)
+        try:
+            self.url_box.configure(width=520)
+        except Exception:
+            pass
         self.entry = ctk.CTkEntry(
             self.url_box, height=28, border_width=0,
             fg_color="transparent", placeholder_text="订阅 URL 或节点链接",
@@ -3451,7 +3460,7 @@ class App(ctk.CTk):
         """二级窗口：按协议映射核心（类似 v2rayN）。"""
         win = ctk.CTkToplevel(self)
         win.title("核心类型设置")
-        win.geometry("420x420")
+        win.geometry("460x620")
         win.transient(self)
         try:
             win.grab_set()
@@ -3463,13 +3472,10 @@ class App(ctk.CTk):
         )
         ctk.CTkLabel(
             win,
-            text="为每种协议指定核心。选「自动」才由软件推荐；\n选 Xray / sing-box / Mihomo 则严格按你的选择启动。",
+            text="为每种协议指定核心。选「自动」才由软件推荐；\n选 Xray / sing-box / Mihomo / Hysteria 则严格按你的选择启动。",
             font=("Microsoft YaHei UI", 11),
             text_color=("gray40", "gray60"),
         ).pack(anchor="w", padx=20, pady=(0, 10))
-
-        form = ctk.CTkFrame(win, fg_color="transparent")
-        form.pack(fill="both", expand=True, padx=20)
 
         proto_labels = {
             "vmess": "VMess",
@@ -3480,14 +3486,21 @@ class App(ctk.CTk):
             "http": "HTTP",
             "hysteria2": "Hysteria2",
             "tuic": "TUIC",
+            "masque": "MASQUE",
+            "anytls": "AnyTLS",
+            "wireguard": "WireGuard",
         }
         combos = {}
         if not getattr(self, "core_map", None):
             self.core_map = dict(DEFAULT_CORE_MAP)
 
+        form_scroll = ctk.CTkScrollableFrame(win, fg_color="transparent")
+        form_scroll.pack(fill="both", expand=True, padx=16, pady=(0, 6))
+        form = form_scroll
+
         for proto in CORE_PROTOCOLS:
             row = ctk.CTkFrame(form, fg_color="transparent")
-            row.pack(fill="x", pady=5)
+            row.pack(fill="x", pady=4)
             ctk.CTkLabel(
                 row, text=proto_labels.get(proto, proto), width=110, anchor="w",
                 font=("Microsoft YaHei UI", 12),
@@ -4067,6 +4080,7 @@ class App(ctk.CTk):
                 ("更新当前订阅", self.refresh_current_sub_thread),
                 ("删除所选分组", self.remove_subscription),
                 ("删除所有订阅", self.remove_all_subscriptions),
+                ("更新所选分组", self.refresh_current_sub_thread),
                 ("更新全部订阅", self.refresh_all_subs_thread),
             ],
             getattr(self, "sub_menu_btn", None),
@@ -5883,7 +5897,7 @@ class App(ctk.CTk):
         """全局热键设置（对标 v2rayN：按键捕获）。"""
         win = ctk.CTkToplevel(self)
         win.title("全局热键设置")
-        win.geometry("460x420")
+        win.geometry("480x560")
         win.transient(self)
         try:
             win.grab_set()
@@ -5960,10 +5974,14 @@ class App(ctk.CTk):
             return ent
 
         e_toggle = capture_row("显示主界面", getattr(self, "hotkey_toggle", "") or "")
-        e_proxy = capture_row("启停代理", getattr(self, "hotkey_proxy", "") or "")
+        e_start = capture_row("启动代理", getattr(self, "hotkey_start", "") or "")
+        e_stop = capture_row("停止代理", getattr(self, "hotkey_stop", "") or "")
         e_clear = capture_row("清除系统代理", getattr(self, "hotkey_clear_proxy", "") or "")
         e_set = capture_row("自动配置系统代理", getattr(self, "hotkey_set_proxy", "") or "")
         e_pac = capture_row("PAC 模式", getattr(self, "hotkey_pac", "") or "")
+        e_clip = capture_row("剪贴板导入", getattr(self, "hotkey_clipboard", "") or "")
+        e_scan = capture_row("扫描屏幕二维码", getattr(self, "hotkey_scan_screen", "") or "")
+        e_tg = capture_row("测速所选分组", getattr(self, "hotkey_test_group", "") or "")
 
         ctk.CTkLabel(
             win,
@@ -5984,10 +6002,15 @@ class App(ctk.CTk):
 
         def on_ok():
             self.hotkey_toggle = _clean(e_toggle.get())
-            self.hotkey_proxy = _clean(e_proxy.get())
+            self.hotkey_start = _clean(e_start.get())
+            self.hotkey_stop = _clean(e_stop.get())
+            self.hotkey_proxy = ""  # 不再使用合并启停
             self.hotkey_clear_proxy = _clean(e_clear.get())
             self.hotkey_set_proxy = _clean(e_set.get())
             self.hotkey_pac = _clean(e_pac.get())
+            self.hotkey_clipboard = _clean(e_clip.get())
+            self.hotkey_scan_screen = _clean(e_scan.get())
+            self.hotkey_test_group = _clean(e_tg.get())
             self.save_settings()
             try:
                 self.apply_hotkeys()
@@ -6016,7 +6039,7 @@ class App(ctk.CTk):
     def apply_hotkeys(self):
         self.save_settings()
         self.start_hotkey_listener()
-        self.log(f"热键已应用：显示/隐藏={self.hotkey_toggle}，启停={self.hotkey_proxy}")
+        self.log(f"热键已应用：显示={self.hotkey_toggle} 启动={getattr(self,'hotkey_start','')} 停止={getattr(self,'hotkey_stop','')}")
 
     def start_hotkey_listener(self):
         try:
@@ -6031,7 +6054,12 @@ class App(ctk.CTk):
         try:
             if self.hotkey_toggle:
                 keyboard.add_hotkey(self.hotkey_toggle, lambda: self.after(0, self.toggle_window_visibility))
-            if self.hotkey_proxy:
+            if getattr(self, "hotkey_start", ""):
+                keyboard.add_hotkey(self.hotkey_start, lambda: self.after(0, self.start_proxy_thread))
+            if getattr(self, "hotkey_stop", ""):
+                keyboard.add_hotkey(self.hotkey_stop, lambda: self.after(0, self.stop_proxy))
+            # 兼容旧配置
+            if getattr(self, "hotkey_proxy", "") and not getattr(self, "hotkey_start", "") and not getattr(self, "hotkey_stop", ""):
                 keyboard.add_hotkey(self.hotkey_proxy, lambda: self.after(0, self.toggle_proxy_hotkey))
             if getattr(self, "hotkey_clear_proxy", ""):
                 keyboard.add_hotkey(self.hotkey_clear_proxy, lambda: self.after(0, self._hotkey_clear_proxy))
@@ -6039,6 +6067,12 @@ class App(ctk.CTk):
                 keyboard.add_hotkey(self.hotkey_set_proxy, lambda: self.after(0, self._hotkey_set_proxy))
             if getattr(self, "hotkey_pac", ""):
                 keyboard.add_hotkey(self.hotkey_pac, lambda: self.after(0, self._hotkey_pac_mode))
+            if getattr(self, "hotkey_clipboard", ""):
+                keyboard.add_hotkey(self.hotkey_clipboard, lambda: self.after(0, self.import_clipboard_thread))
+            if getattr(self, "hotkey_scan_screen", ""):
+                keyboard.add_hotkey(self.hotkey_scan_screen, lambda: self.after(0, self.scan_screen_qr_thread))
+            if getattr(self, "hotkey_test_group", ""):
+                keyboard.add_hotkey(self.hotkey_test_group, lambda: self.after(0, getattr(self, "test_selected_group_thread", lambda: None)))
         except Exception as e:
             self.log(f"注册热键失败：{e}")
 
@@ -8865,9 +8899,19 @@ class App(ctk.CTk):
                 "core_map": dict(getattr(self, "core_map", None) or DEFAULT_CORE_MAP),
                 "test_timeout": float(getattr(self, "test_timeout", DEFAULT_TEST_TIMEOUT) or DEFAULT_TEST_TIMEOUT),
                 "group_order": list(getattr(self, "_group_order", None) or []),
-            "group_nodes_by_sub": bool(getattr(self, "group_nodes_by_sub", True)),
+                "group_nodes_by_sub": bool(getattr(self, "group_nodes_by_sub", True)),
                 "rule_set_urls": list(getattr(self, "rule_set_urls", []) or []),
                 "connectivity_urls": [],
+                "hotkey_toggle": getattr(self, "hotkey_toggle", "") or "",
+                "hotkey_proxy": getattr(self, "hotkey_proxy", "") or "",
+                "hotkey_start": getattr(self, "hotkey_start", "") or "",
+                "hotkey_stop": getattr(self, "hotkey_stop", "") or "",
+                "hotkey_clear_proxy": getattr(self, "hotkey_clear_proxy", "") or "",
+                "hotkey_set_proxy": getattr(self, "hotkey_set_proxy", "") or "",
+                "hotkey_pac": getattr(self, "hotkey_pac", "") or "",
+                "hotkey_clipboard": getattr(self, "hotkey_clipboard", "") or "",
+                "hotkey_scan_screen": getattr(self, "hotkey_scan_screen", "") or "",
+                "hotkey_test_group": getattr(self, "hotkey_test_group", "") or "",
             }
             try:
                 lv = getattr(self, "live_stats_var", None)
@@ -8955,11 +8999,19 @@ class App(ctk.CTk):
                 self.font_size = 13
             if hasattr(self, "font_combo"):
                 self.font_combo.set(str(self.font_size))
-            self.hotkey_toggle = data.get("hotkey_toggle") or "ctrl+shift+m"
-            self.hotkey_proxy = data.get("hotkey_proxy") or "ctrl+shift+p"
+            self.hotkey_toggle = data.get("hotkey_toggle") or ""
+            self.hotkey_proxy = data.get("hotkey_proxy") or ""
+            self.hotkey_start = data.get("hotkey_start") or ""
+            self.hotkey_stop = data.get("hotkey_stop") or ""
+            # 兼容旧版单一「启停」热键
+            if not self.hotkey_start and not self.hotkey_stop and self.hotkey_proxy:
+                self.hotkey_start = self.hotkey_proxy
             self.hotkey_clear_proxy = data.get("hotkey_clear_proxy") or ""
             self.hotkey_pac = data.get("hotkey_pac", "") or ""
             self.hotkey_set_proxy = data.get("hotkey_set_proxy") or ""
+            self.hotkey_clipboard = data.get("hotkey_clipboard") or ""
+            self.hotkey_scan_screen = data.get("hotkey_scan_screen") or ""
+            self.hotkey_test_group = data.get("hotkey_test_group") or ""
             ts = data.get("tun_settings") or {}
             self.tun_settings = dict(DEFAULT_TUN_SETTINGS)
             if isinstance(ts, dict):
