@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.89"
+APP_VERSION = "0.29.90"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2182,14 +2182,14 @@ class App(ctk.CTk):
         except Exception:
             sw, sh = 1366, 768
         self._ui_screen = (sw, sh)
-        # 固定默认 950×750（1920×1080 @100%/125%；启动后不再自动改尺寸）
-        self._preferred_win = (950, 750)
+        # 固定默认 950×800（1920×1080 @100%/125%；启动后不再自动改尺寸）
+        self._preferred_win = (950, 800)
         win_w, win_h = self._preferred_win
         x = max(0, (sw - win_w) // 2)
-        y = max(0, min(24, (sh - win_h) // 2))
+        y = max(0, min(20, (sh - win_h) // 2))
         self.geometry("%dx%d+%d+%d" % (win_w, win_h, x, y))
         self.resizable(True, True)
-        self.minsize(900, 640)
+        self.minsize(900, 680)
 
         self.base_dir = get_base_dir()
         self.core_dir = self.base_dir / "core"
@@ -2378,7 +2378,7 @@ class App(ctk.CTk):
         self.url_box.pack(side="left", padx=(4, 6))
         self.url_box.pack_propagate(False)
         try:
-            self.url_box.configure(width=520)
+            self.url_box.configure(width=600)
         except Exception:
             pass
         self.entry = ctk.CTkEntry(
@@ -4078,12 +4078,13 @@ class App(ctk.CTk):
             "订阅管理",
             [
                 ("更新当前订阅", self.refresh_current_sub_thread),
-                ("删除所选分组", self.remove_subscription),
-                ("删除所有订阅", self.remove_all_subscriptions),
                 ("更新所选分组", self.refresh_current_sub_thread),
                 ("更新全部订阅", self.refresh_all_subs_thread),
+                ("删除所选分组", self.remove_subscription),
+                ("删除所有订阅", self.remove_all_subscriptions),
             ],
             getattr(self, "sub_menu_btn", None),
+            keep_order=True,
         )
 
 
