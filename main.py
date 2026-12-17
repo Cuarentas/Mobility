@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.86"
+APP_VERSION = "0.29.87"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2182,11 +2182,11 @@ class App(ctk.CTk):
         except Exception:
             sw, sh = 1366, 768
         self._ui_screen = (sw, sh)
-        # 初始尺寸对齐完整可见布局（顶栏8键+设置栏+日志+状态栏），构建后再强制套用
-        self._preferred_win = (1020, 700)
+        # 固定默认窗口（按 1920×1080：100% 与 125% 缩放均可完整显示，启动后不再自动改尺寸）
+        self._preferred_win = (1000, 680)
         win_w, win_h = self._preferred_win
         x = max(0, (sw - win_w) // 2)
-        y = max(0, min(40, (sh - win_h) // 2))
+        y = max(0, min(32, (sh - win_h) // 2))
         self.geometry("%dx%d+%d+%d" % (win_w, win_h, x, y))
         self.resizable(True, True)
         self.minsize(900, 600)
@@ -2369,8 +2369,13 @@ class App(ctk.CTk):
             fg_color=("#F1F5F9", "#1E293B"), border_width=1,
             border_color=("#CBD5E1", "#334155"),
         )
-        self.url_box.pack(side="left", fill="x", expand=True, padx=(4, 6))
+        # 与下一排控件大致同长，不拉满到右侧图标
+        self.url_box.pack(side="left", padx=(4, 12))
         self.url_box.pack_propagate(False)
+        try:
+            self.url_box.configure(width=460)
+        except Exception:
+            pass
         self.entry = ctk.CTkEntry(
             self.url_box, height=28, border_width=0,
             fg_color="transparent", placeholder_text="订阅 URL 或节点链接",
@@ -2815,10 +2820,7 @@ class App(ctk.CTk):
 
         self.log("Mobility 已启动")
         try:
-            # UI 已建完：强制窗口尺寸/位置（解决内容撑高导致底栏被任务栏遮挡）
-            self.after(0, self._ensure_window_in_workarea)
-            self.after(100, self._ensure_window_in_workarea)
-            self.after(400, self._ensure_window_in_workarea)
+            # 不再定时/反复改窗口尺寸（最小化恢复也不重刷 geometry）
             self.after(500, self.refresh_status_bar)
             self.after(3000, self._status_bar_tick)
         except Exception:
@@ -3848,7 +3850,8 @@ class App(ctk.CTk):
             h = 40 + 34 * max(1, rows_est)
         else:
             cols = 1
-            w = max(140, min(220, 18 + max_len * 12))
+            # 单列菜单：按中文宽度留足，避免「从本地文件导入」等被裁切
+            w = max(220, min(300, 36 + max_len * 16))
             h = 40 + 34 * max(1, len(actions))
         try:
             sh_lim = int(self.winfo_screenheight() or 800) - 80
@@ -8547,11 +8550,8 @@ class App(ctk.CTk):
                     except Exception:
                         pass
                     try:
-                        # 强制重排，消除黑块
-                        w = self.winfo_width()
-                        h = self.winfo_height()
-                        if w > 10 and h > 10:
-                            self.geometry("%dx%d" % (w, h))
+                        # 仅重绘，不改 geometry（避免最小化恢复后窗口被刷乱）
+                        self.update_idletasks()
                     except Exception:
                         pass
                     try:
