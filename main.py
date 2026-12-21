@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.0"
+APP_VERSION = "0.30.1"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2118,8 +2118,8 @@ def build_outbound(node: dict) -> dict:
             port = 1080
         if not addr:
             raise ValueError("SOCKS 节点缺少地址")
-        user = str(node.get("user") or node.get("username") or "").strip()
-        password = str(node.get("password") or "").strip()
+        user = str(node.get("user") or node.get("username") or node.get("id") or "").strip()
+        password = str(node.get("password") or node.get("pass") or "").strip()
         user, password = normalize_socks_auth(user, password)
         server = {"address": addr, "port": int(port)}
         if user or password:
@@ -2396,10 +2396,18 @@ class App(ctk.CTk):
             fg_color="transparent", placeholder_text="节点搜索",
             font=_field_font,
         )
-        self.filter_entry.pack(side="left", fill="both", expand=True, padx=8, pady=2)
+        self.filter_entry.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=2)
+        self.clear_search_btn = ctk.CTkButton(
+            self.search_box, text="×", width=26, height=26, corner_radius=4,
+            fg_color="transparent", hover_color=("#E2E8F0", "#334155"),
+            text_color=("#64748B", "#94A3B8"),
+            command=self.clear_node_filter,
+        )
+        self.clear_search_btn.pack(side="right", padx=(0, 4), pady=2)
         try:
             self.filter_entry.bind("<Return>", lambda e: self._search_enter())
             self.filter_entry.bind("<Escape>", lambda e: self.clear_node_filter())
+            self.filter_entry.bind("<KeyRelease>", lambda e: self._schedule_search())
         except Exception:
             pass
 
@@ -4020,9 +4028,9 @@ class App(ctk.CTk):
             return _run
 
         try:
-            actions = sorted(list(actions or []), key=lambda a: (len(str(a[0] or "")), str(a[0] or "")))
-        except Exception:
             actions = list(actions or [])
+        except Exception:
+            actions = []
         if cols == 2:
             grid_box = ctk.CTkFrame(box, fg_color="transparent")
             grid_box.pack(fill="both", expand=True)
@@ -4748,7 +4756,11 @@ class App(ctk.CTk):
         """TUN 模式设置（参考 v2rayN）。"""
         win = ctk.CTkToplevel(self)
         win.title("TUN 模式设置")
-        win.geometry("520x520")
+        try:
+            sh = int(win.winfo_screenheight() or 900)
+            win.geometry("520x%d" % min(520, max(400, sh - 80)))
+        except Exception:
+            win.geometry("520x480")
         win.transient(self)
         try:
             win.grab_set()
@@ -5940,7 +5952,11 @@ class App(ctk.CTk):
         """路由与分流增强设置。"""
         win = ctk.CTkToplevel(self)
         win.title("路由与分流设置")
-        win.geometry("560x740")
+        try:
+            sh = int(win.winfo_screenheight() or 900)
+            win.geometry("560x%d" % min(740, max(480, sh - 80)))
+        except Exception:
+            win.geometry("560x640")
         win.transient(self)
         try:
             win.grab_set()
@@ -5958,8 +5974,8 @@ class App(ctk.CTk):
             justify="left",
         ).pack(anchor="w", padx=20, pady=(0, 8))
 
-        form = ctk.CTkFrame(win, fg_color="transparent")
-        form.pack(fill="both", expand=True, padx=20)
+        form = ctk.CTkScrollableFrame(win, fg_color="transparent")
+        form.pack(fill="both", expand=True, padx=20, pady=(0, 4))
 
         def box(title, default):
             ctk.CTkLabel(form, text=title, font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(8, 2))
@@ -9636,16 +9652,30 @@ class App(ctk.CTk):
             pass
         return "break"
 
-    def _search_enter(self):
-        """回车搜索后清空输入框，方便再次搜索。"""
+    def _schedule_search(self):
+        """输入防抖自动搜索。"""
         try:
-            self.apply_node_filter()
+            job = getattr(self, "_search_job", None)
+            if job is not None:
+                self.after_cancel(job)
         except Exception:
             pass
         try:
-            fe = getattr(self, "filter_entry", None)
-            if fe is not None:
-                fe.delete(0, "end")
+            self._search_job = self.after(280, self.apply_node_filter)
+        except Exception:
+            pass
+
+    def _search_enter(self):
+        """回车立即搜索，保留关键字。"""
+        try:
+            job = getattr(self, "_search_job", None)
+            if job is not None:
+                self.after_cancel(job)
+                self._search_job = None
+        except Exception:
+            pass
+        try:
+            self.apply_node_filter()
         except Exception:
             pass
 
@@ -10157,7 +10187,24 @@ class App(ctk.CTk):
                     if order and "所有" not in order:
                         order = ["所有"] + list(order)
                     try:
-                        groups["所有"] = list(nodes)
+                        if kw:
+                            filtered = []
+                            for n in list(nodes or []):
+                                if not isinstance(n, dict):
+                                    continue
+                                blob = "%s %s %s %s %s %s" % (
+                                    n.get("name") or "",
+                                    n.get("_label") or "",
+                                    n.get("address") or "",
+                                    n.get("protocol") or "",
+                                    n.get("_group") or n.get("group") or "",
+                                    n.get("port") or "",
+                                )
+                                if kw in blob.lower():
+                                    filtered.append(n)
+                            groups["所有"] = filtered
+                        else:
+                            groups["所有"] = list(nodes)
                     except Exception:
                         groups["所有"] = []
                     sel = getattr(self, "_selected_group_view", None)
@@ -13436,12 +13483,18 @@ class App(ctk.CTk):
             proxy["password"] = node.get("password") or ""
         elif proto in ("socks", "socks5", "socks4"):
             proxy["type"] = "socks5" if proto != "socks4" and str(node.get("version")) != "4" else "socks4"
-            user = str(node.get("user") or node.get("username") or "").strip()
+            user = str(node.get("user") or node.get("username") or node.get("id") or "").strip()
+            password = str(node.get("password") or node.get("pass") or "").strip()
+            try:
+                user, password = normalize_socks_auth(user, password)
+            except Exception:
+                pass
             if user:
                 proxy["username"] = user
-                proxy["password"] = str(node.get("password") or "")
-            if node.get("udp") is not None:
-                proxy["udp"] = bool(node.get("udp"))
+            if password or user:
+                proxy["password"] = password
+            # 默认开启 UDP（与 v2rayN 一致，便于游戏/DNS）
+            proxy["udp"] = True if node.get("udp") is None else bool(node.get("udp"))
         elif proto in ("hysteria2", "hy2"):
             proxy["type"] = "hysteria2"
             proxy["password"] = node.get("password") or node.get("auth") or ""
@@ -13559,23 +13612,24 @@ class App(ctk.CTk):
             else:
                 proxy["allowed-ips"] = ["0.0.0.0/0", "::/0"]
             reserved = node.get("reserved") or ""
-            if reserved:
+            if reserved not in ("", None):
                 try:
-                    if isinstance(reserved, str) and "," in reserved:
-                        proxy["reserved"] = [int(x.strip()) for x in reserved.split(",") if x.strip()]
-                    elif isinstance(reserved, list):
-                        proxy["reserved"] = reserved
+                    if isinstance(reserved, list):
+                        proxy["reserved"] = [int(x) for x in reserved]
+                    elif isinstance(reserved, str):
+                        parts = [x.strip() for x in reserved.replace(" ", "").split(",") if x.strip()]
+                        if parts:
+                            proxy["reserved"] = [int(x) for x in parts]
                 except Exception:
                     pass
             dns = node.get("dns") or ""
             if isinstance(dns, str) and dns.strip():
-                # 可能是 "1.1.1.1, 8.8.8.8" 或 yaml 残留
                 proxy["dns"] = [x.strip() for x in dns.replace(";", ",").split(",") if x.strip()]
             elif isinstance(dns, list):
                 proxy["dns"] = dns
-            reserved = node.get("reserved") or ""
-            if reserved:
-                proxy["reserved"] = reserved
+            # 未写 allowed-ips 时默认全通（对齐 v2rayN/Clash）
+            if not proxy.get("allowed-ips"):
+                proxy["allowed-ips"] = ["0.0.0.0/0", "::/0"]
         else:
             raise ValueError(f"Mihomo 暂不支持协议：{proto}")
         return proxy
