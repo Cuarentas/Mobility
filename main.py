@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.1"
+APP_VERSION = "0.30.2"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1458,6 +1458,74 @@ def http_delay_through_proxy(http_port: int, timeout: float = 5.0):
         return max(1, int((time.perf_counter() - t0) * 1000))
     except Exception:
         return None
+
+
+
+def real_http_delay_one(node, core_path, work_dir, timeout=5.0):
+    """经 Xray 真实代理访问 generate_204。不可用返回 None（对齐 v2rayN）。"""
+    import json, os, subprocess, time
+    from pathlib import Path
+    try:
+        ob = build_outbound(node)
+        if not ob:
+            return None
+    except Exception:
+        return None
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    port = 29200 + (os.getpid() % 300) + (abs(hash(str(node.get("address")) + str(node.get("port")))) % 80)
+    ob = dict(ob)
+    ob["tag"] = "proxy"
+    cfg = {
+        "log": {"loglevel": "error"},
+        "inbounds": [{
+            "tag": "http-in", "port": int(port), "listen": "127.0.0.1",
+            "protocol": "http", "settings": {},
+        }],
+        "outbounds": [
+            ob,
+            {"tag": "direct", "protocol": "freedom", "settings": {}},
+            {"tag": "block", "protocol": "blackhole"},
+        ],
+        "routing": {"domainStrategy": "AsIs", "rules": [
+            {"type": "field", "inboundTag": ["http-in"], "outboundTag": "proxy"}
+        ]},
+    }
+    cfg_path = work_dir / ("delay_one_%d.json" % port)
+    try:
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        return None
+    creationflags = 0
+    try:
+        if os.name == "nt":
+            creationflags = subprocess.CREATE_NO_WINDOW
+    except Exception:
+        pass
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            [str(core_path), "run", "-c", str(cfg_path)],
+            cwd=str(Path(core_path).parent),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
+        )
+        time.sleep(0.4)
+        if proc.poll() is not None:
+            return None
+        return http_delay_through_proxy(port, timeout=timeout)
+    except Exception:
+        return None
+    finally:
+        try:
+            if proc and proc.poll() is None:
+                proc.kill()
+        except Exception:
+            pass
+        try:
+            cfg_path.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 def batch_real_delay_test(nodes, xray_path, work_dir, timeout=5.0, log_fn=None):
@@ -9709,26 +9777,47 @@ class App(ctk.CTk):
     def apply_node_filter(self):
         try:
             fe = getattr(self, "filter_entry", None)
-            self.filter_text = (fe.get() if fe is not None else "") or ""
+            txt = (fe.get() if fe is not None else "") or ""
+            if txt.strip() in ("节点搜索", "搜索节点"):
+                txt = ""
+            self.filter_text = txt
         except Exception:
             self.filter_text = ""
-        # 搜索强制刷新，不受 0.35s 节流影响
         try:
             self._last_refresh_ts = 0
+            self._suspend_ui_refresh = False
+            self._refreshing_list = False
         except Exception:
             pass
         self.refresh_node_list(keep_selection=True, resort=False)
         if self.filter_text.strip():
-            self.log(f"节点搜索：{self.filter_text.strip()}")
-        else:
-            self.log("已清除节点搜索过滤")
+            try:
+                self.log("节点搜索：%s" % self.filter_text.strip())
+            except Exception:
+                pass
 
     def clear_node_filter(self):
-        if hasattr(self, "filter_entry"):
-            self.filter_entry.delete(0, "end")
+        try:
+            fe = getattr(self, "filter_entry", None)
+            if fe is not None:
+                try:
+                    fe.delete(0, "end")
+                except Exception:
+                    pass
+        except Exception:
+            pass
         self.filter_text = ""
-        self.refresh_node_list(keep_selection=False)
-        self.log("已清除节点搜索过滤")
+        try:
+            self._last_refresh_ts = 0
+            self._suspend_ui_refresh = False
+            self._refreshing_list = False
+        except Exception:
+            pass
+        self.refresh_node_list(keep_selection=False, resort=False)
+        try:
+            self.log("已清除节点搜索过滤")
+        except Exception:
+            pass
 
     def on_lan_option(self):
         self.allow_lan = bool(self.lan_check.get())
@@ -10269,9 +10358,37 @@ class App(ctk.CTk):
 
             sel = getattr(self, "_selected_group_view", None)
             if sel == "所有":
-                node_list = list(nodes)
+                if kw:
+                    node_list = list(groups.get("所有") or [])
+                    if not node_list:
+                        node_list = []
+                        for n in list(nodes or []):
+                            if not isinstance(n, dict):
+                                continue
+                            blob = "%s %s %s %s %s %s" % (
+                                n.get("name") or "", n.get("_label") or "",
+                                n.get("address") or "", n.get("protocol") or "",
+                                n.get("_group") or n.get("group") or "", n.get("port") or "",
+                            )
+                            if kw in blob.lower():
+                                node_list.append(n)
+                else:
+                    node_list = list(nodes)
             elif sel and sel in groups:
                 node_list = list(groups.get(sel) or [])
+                if kw:
+                    tmp = []
+                    for n in node_list:
+                        if not isinstance(n, dict):
+                            continue
+                        blob = "%s %s %s %s %s %s" % (
+                            n.get("name") or "", n.get("_label") or "",
+                            n.get("address") or "", n.get("protocol") or "",
+                            n.get("_group") or n.get("group") or "", n.get("port") or "",
+                        )
+                        if kw in blob.lower():
+                            tmp.append(n)
+                    node_list = tmp
                 try:
                     import re as _re
                     for n in node_list:
@@ -11383,7 +11500,7 @@ class App(ctk.CTk):
             chosen = TEST_WORKERS_DEFAULT
         workers = min(chosen, max(1, total))
         timeout = float(getattr(self, "test_timeout", DEFAULT_TEST_TIMEOUT) or DEFAULT_TEST_TIMEOUT)
-        self.log(f"开始并行测速：{total} 个节点，并发 {workers}，超时 {timeout}s")
+        self.log(f"开始并行测速：{total} 个节点，并发 {workers}，超时 {timeout}s（真实代理延迟，对齐 v2rayN）")
         try:
             if not has_ipv6_connectivity():
                 if not getattr(self, "_logged_no_ipv6", False):
@@ -11404,69 +11521,35 @@ class App(ctk.CTk):
                 if getattr(self, "_halt_actions", False):
                     return i, None
                 proto = str(node.get("protocol") or "").lower()
-                ports = []
-                try:
-                    p0 = int(node.get("port") or 0)
-                except Exception:
-                    p0 = 0
-                if p0 > 0:
-                    ports.append(p0)
-                # 协议附加端口
-                if proto in ("masque",):
-                    for p in (443, 8443, 8095, 2053, 2083, 2087, 2096, 8880, 50443):
-                        if p not in ports:
-                            ports.append(p)
-                elif proto in ("wireguard", "wg"):
-                    for p in (ports[:1] or [51820]) + [443, 51820, 2408, 4500]:
-                        if p not in ports:
-                            ports.append(p)
-                elif proto in ("tuic", "hysteria", "hysteria2", "hy2"):
-                    for p in (ports[:1] or [443]) + [443, 8443, 25565]:
-                        if p not in ports:
-                            ports.append(p)
-                elif not ports:
-                    ports = [443]
-
-                hosts = extract_hosts_from_node(node)
-                if not hosts:
-                    return i, None
-
                 to = float(timeout) if timeout else 5.0
                 if to < 2.0:
                     to = 2.0
                 if to > 8.0:
                     to = 8.0
-                # 先 TCP（最通用）
-                attempts = 0
-                max_attempts = 10 if proto == "masque" else 6
-                best = None
-                for h in hosts:
-                    for p in ports[:5]:
-                        if attempts >= max_attempts:
-                            break
-                        attempts += 1
-                        try:
-                            ms = tcp_ping(h, p, timeout=to)
-                        except Exception:
-                            ms = None
+                # 仅真实代理延迟（对齐 v2rayN）。TCP 端口通 ≠ 节点可用。
+                xp = None
+                try:
+                    xp = find_xray()
+                except Exception:
+                    xp = None
+                if not xp:
+                    try:
+                        xp = getattr(self, "xray_path", None) or (self.core_dir / "xray.exe")
+                    except Exception:
+                        xp = None
+                # WG / anytls / hy2 / masque / tuic 等 Xray 无法出站时不写假延迟
+                if proto in ("wireguard", "wg", "anytls", "masque", "tuic", "hysteria", "hysteria2", "hy2"):
+                    # 尝试用 Mihomo 不在此简化路径；记超时，避免 TCP 假阳性
+                    return i, None
+                if xp and Path(str(xp)).exists():
+                    try:
+                        ms = real_http_delay_one(node, str(xp), self.core_dir, timeout=to)
                         if ms is not None:
-                            if best is None or ms < best:
-                                best = ms
-                            # 找到一个可用即可返回（追求速度）
                             return i, int(ms)
-                    if attempts >= max_attempts:
-                        break
-                # UDP 协议兜底：对 host:port 做 UDP 探测（仅判断可达性）
-                if best is None and proto in ("tuic", "hysteria", "hysteria2", "hy2", "wireguard", "wg"):
-                    for h in hosts[:2]:
-                        for p in ports[:2]:
-                            try:
-                                ms = udp_probe(h, p, timeout=min(2.5, to))
-                            except Exception:
-                                ms = None
-                            if ms is not None:
-                                return i, int(ms)
-                return i, best
+                    except Exception:
+                        pass
+                # 不再用纯 TCP 冒充延迟
+                return i, None
             except Exception:
                 return i, None
 
