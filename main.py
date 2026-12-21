@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.8"
+APP_VERSION = "0.30.9"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2507,8 +2507,9 @@ class App(ctk.CTk):
         self.clear_search_btn.pack(side="right", padx=(0, 4), pady=2)
         try:
             self.filter_entry.bind("<Return>", lambda e: self._search_enter())
+            self.filter_entry.bind("<KP_Enter>", lambda e: self._search_enter())
             self.filter_entry.bind("<Escape>", lambda e: self.clear_node_filter())
-            # 仅回车搜索，不在逐字输入时刷新
+            self.filter_entry.bind("<KeyRelease>", lambda e: self._on_search_key(e))
         except Exception:
             pass
 
@@ -9125,7 +9126,7 @@ class App(ctk.CTk):
             pass
 
     def _on_window_map(self, event=None):
-        """最小化恢复：强制重绘，避免整窗黑屏。"""
+        """最小化恢复：避免黑屏。"""
         try:
             if event is not None and getattr(event, "widget", None) is not self:
                 return
@@ -9149,36 +9150,29 @@ class App(ctk.CTk):
             except Exception:
                 pass
             try:
-                # Windows DWM 黑屏常见缓解：短暂改 alpha 触发合成
-                self.attributes("-alpha", 0.99)
-            except Exception:
-                pass
-            try:
-                self.lift()
-                self.update_idletasks()
-                self.update()
-            except Exception:
-                pass
-            try:
                 self.attributes("-alpha", 1.0)
             except Exception:
                 pass
             try:
-                if hasattr(self, "tree") and self.tree is not None:
-                    self.tree.update_idletasks()
+                self.deiconify()
+                self.lift()
             except Exception:
                 pass
             try:
-                self.after(100, _finish)
+                self.update_idletasks()
+            except Exception:
+                pass
+            try:
+                self.after(30, _finish)
             except Exception:
                 _finish()
 
         try:
-            self.after(30, _redraw)
+            self.after(10, _redraw)
         except Exception:
             _finish()
 
-    
+
     def _on_window_unmap(self, event=None):
         try:
             if event is not None and getattr(event, "widget", None) is not self:
@@ -9906,6 +9900,20 @@ class App(ctk.CTk):
             pass
 
 
+    def _on_search_key(self, event=None):
+        try:
+            if event is not None and getattr(event, "keysym", "") in ("Return", "KP_Enter", "Escape"):
+                return
+            fe = getattr(self, "filter_entry", None)
+            if fe is None:
+                return
+            txt = (fe.get() or "").strip()
+            if txt in ("搜索节点", "节点搜索"):
+                txt = ""
+            self.filter_text = txt
+        except Exception:
+            pass
+
     def apply_node_filter(self):
         txt = ""
         try:
@@ -10228,14 +10236,14 @@ class App(ctk.CTk):
 
             kw = ""
             try:
-                fv = getattr(self, "filter_var", None)
-                if fv is not None:
-                    kw = str(fv.get() or "").strip().lower()
+                kw = (getattr(self, "filter_text", None) or "").strip().lower()
             except Exception:
                 kw = ""
             if not kw:
                 try:
-                    kw = (getattr(self, "filter_text", None) or "").strip().lower()
+                    fe = getattr(self, "filter_entry", None)
+                    if fe is not None:
+                        kw = (fe.get() or "").strip().lower()
                 except Exception:
                     kw = ""
             if kw in ("节点搜索", "搜索节点"):
@@ -14495,76 +14503,46 @@ class App(ctk.CTk):
             self.singbox_process = None
 
     def _restart_proxy_quick(self):
-        """运行中换节点：快速停旧核心并按新节点启动（避免整机假死）。"""
+        """运行中换节点：保持系统代理与端口，只热替换核心进程。"""
+        self._restarting = True
         try:
-            # 标记重启中，防止重复点启动
-            self._restarting = True
-            try:
-                import time as _t
-                self._restarting_ts = _t.time()
-            except Exception:
-                self._restarting_ts = 0
-            old_core = getattr(self, "proxy_core", "") or ""
-            try:
-                self.stop_proxy(restore_sysproxy=False)
-            except Exception as e:
-                try:
-                    self.log("停止旧代理：%s" % e)
-                except Exception:
-                    pass
-            try:
-                self._halt_actions = False
-            except Exception:
-                pass
-            try:
-                if hasattr(self, "tun_check") and self.tun_check is not None:
-                    self.tun_enabled = bool(self.tun_check.get())
-                if getattr(self, "tun_enabled", False):
-                    self._manual_node_lock = True
-            except Exception:
-                pass
-            # 热切换也清理端口，并尽量回到默认 10808/10809
-            try:
-                flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-                try:
-                    self._kill_our_core_processes()
-                except Exception:
-                    pass
-                import time as _t
-                _t.sleep(0.4)
-                self._free_core_ports()
-                _t.sleep(0.08)
-                if (not self._port_is_busy(10808)) and (not self._port_is_busy(10809)):
-                    self._restore_default_ports()
-            except Exception:
-                pass
-            # 短等待释放端口，避免 bind 失败
-            try:
-                time.sleep(0.45)
-            except Exception:
-                pass
-            node = self.get_selected_node()
-            if node and hasattr(self, "resolve_live_node"):
-                node = self.resolve_live_node(node) or node
-            if not node:
-                self.log("重启失败：无有效节点")
-                return
-            new_core = self.resolve_core_for_node(node)
-            if (node.get("protocol") or "").lower() == "masque":
-                new_core = "Mihomo"
-            try:
-                self.log("核心切换：%s → %s（协议 %s）" % (old_core or "无", new_core, node.get("protocol")))
-            except Exception:
-                pass
-            # 直接走 start（内部会清残留进程）
-            self.start_proxy()
-        except Exception as e:
-            try:
-                self.log("自动重启失败：%s" % e)
-            except Exception:
-                pass
-        finally:
+            import time as _t
+            self._restarting_ts = _t.time()
+        except Exception:
+            self._restarting_ts = 0
+        try:
+            self._halt_actions = False
+        except Exception:
+            pass
+        if not getattr(self, "current_node", None):
             self._restarting = False
+            return
+        try:
+            self._kill_our_core_processes()
+        except Exception:
+            pass
+        try:
+            import time as _t
+            _t.sleep(0.15)
+        except Exception:
+            pass
+        try:
+            self.is_running = False
+        except Exception:
+            pass
+        try:
+            self.start_proxy()
+        except Exception as ex:
+            try:
+                self.log("热切换失败：%s" % ex)
+            except Exception:
+                pass
+        try:
+            self._restarting = False
+            self._restarting_ts = 0
+        except Exception:
+            pass
+
 
     def _watch_core_alive(self):
         """启动后检查核心是否仍在运行；异常退出时提示（不自动反复弹窗）。"""
