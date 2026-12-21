@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.95"
+APP_VERSION = "0.29.96"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2376,7 +2376,7 @@ class App(ctk.CTk):
         _field_font = ("Microsoft YaHei UI", 12)
         # 节点搜索 ≈ 并发+模式 整段宽度
         self.search_box = ctk.CTkFrame(
-            row1, width=250, height=32, corner_radius=6,
+            row1, width=285, height=32, corner_radius=6,
             fg_color=_field_fg, border_width=1, border_color=_field_bd,
         )
         self.search_box.pack(side="left", padx=(0, 8))
@@ -2394,7 +2394,7 @@ class App(ctk.CTk):
             pass
         # 订阅 URL：右缘对齐「13」下拉右缘
         self.url_box = ctk.CTkFrame(
-            row1, width=430, height=32, corner_radius=6,
+            row1, width=395, height=32, corner_radius=6,
             fg_color=_field_fg, border_width=1, border_color=_field_bd,
         )
         self.url_box.pack(side="left", padx=(0, 6))
@@ -2460,6 +2460,12 @@ class App(ctk.CTk):
         )
         self.font_combo.set(str(getattr(self, "font_size", 13)))
         self.font_combo.pack(side="left", padx=2)
+
+        try:
+            self.after(100, self._align_search_url_fields)
+            self.after(350, self._align_search_url_fields)
+        except Exception:
+            pass
 
         try:
             self._init_action_icons(20)
@@ -3171,25 +3177,50 @@ class App(ctk.CTk):
                   ["vless", "vmess", "trojan", "shadowsocks", "socks", "hysteria2", "tuic", "wireguard", "anytls", "masque"],
                   proto)
 
-        # UUID + 生成按钮
-        row_u = ctk.CTkFrame(form, fg_color="transparent")
-        row_u.pack(fill="x", pady=2)
-        ctk.CTkLabel(row_u, text="用户 ID (id)", width=130, anchor="w").pack(side="left")
-        ent_uuid = ctk.CTkEntry(row_u)
-        ent_uuid.pack(side="left", fill="x", expand=True, padx=(4, 4))
-        ent_uuid.insert(0, str(node.get("uuid") or node.get("id") or node.get("password") or ""))
-        fields["uuid"] = ent_uuid
+        is_wg = proto in ("wireguard", "wg")
+        if is_wg:
+            add_entry("PrivateKey", "private_key",
+                      node.get("private_key") or node.get("private-key") or "")
+            add_entry("PublicKey", "public_key",
+                      node.get("public_key") or node.get("public-key") or "")
+            add_entry("PreSharedKey", "preshared_key",
+                      node.get("preshared_key") or node.get("preshared-key") or "")
+            reserved = node.get("reserved") or ""
+            if isinstance(reserved, list):
+                reserved = ",".join(str(x) for x in reserved)
+            add_entry("Reserved", "reserved", reserved if reserved != "" else "0,0,0")
+            ip4 = str(node.get("ip") or "").strip()
+            ip6 = str(node.get("ipv6") or "").strip()
+            addr_disp = ip4
+            if ip6:
+                addr_disp = (ip4 + "," + ip6) if ip4 else ip6
+            add_entry("Address (IPv4,IPv6)", "wg_address", addr_disp)
+            add_entry("MTU", "mtu", node.get("mtu") or "1280")
+            dns_v = node.get("dns") or ""
+            if isinstance(dns_v, list):
+                dns_v = ",".join(str(x) for x in dns_v)
+            add_entry("DNS", "dns", dns_v)
+            add_entry("AllowedIPs", "allowed_ips",
+                      node.get("allowed_ips") or node.get("allowed-ips") or "0.0.0.0/0,::/0")
+        else:
+            row_u = ctk.CTkFrame(form, fg_color="transparent")
+            row_u.pack(fill="x", pady=2)
+            ctk.CTkLabel(row_u, text="用户 ID (id)", width=130, anchor="w").pack(side="left")
+            ent_uuid = ctk.CTkEntry(row_u)
+            ent_uuid.pack(side="left", fill="x", expand=True, padx=(4, 4))
+            ent_uuid.insert(0, str(node.get("uuid") or node.get("id") or node.get("password") or ""))
+            fields["uuid"] = ent_uuid
 
-        def _gen_uuid():
-            try:
-                ent_uuid.delete(0, "end")
-                ent_uuid.insert(0, str(uuid.uuid4()))
-            except Exception:
-                pass
+            def _gen_uuid():
+                try:
+                    ent_uuid.delete(0, "end")
+                    ent_uuid.insert(0, str(uuid.uuid4()))
+                except Exception:
+                    pass
 
-        ctk.CTkButton(row_u, text="生成", width=64, command=_gen_uuid).pack(side="left")
+            ctk.CTkButton(row_u, text="生成", width=64, command=_gen_uuid).pack(side="left")
 
-        if proto == "vless":
+        if (not is_wg) and proto == "vless":
             add_entry("流控 (flow)", "flow", node.get("flow") or "")
             add_entry("加密方式", "encryption", node.get("encryption") or "none")
         if proto == "vmess":
@@ -3204,32 +3235,33 @@ class App(ctk.CTk):
             add_entry("用户名", "username", node.get("username") or node.get("user") or "")
             add_entry("密码", "password", node.get("password") or "")
 
-        section("底层传输方式 (transport)")
-        net = (node.get("network") or node.get("type") or "tcp").lower()
-        if net in ("websocket",):
-            net = "ws"
-        add_combo("传输协议 (network)", "network",
-                  ["tcp", "ws", "grpc", "h2", "httpupgrade", "xhttp", "quic", "kcp"],
-                  net)
-        add_entry("Host", "host", node.get("host") or "")
-        add_entry("路径 (path)", "path", node.get("path") or "")
-        add_entry("gRPC serviceName", "serviceName",
-                  node.get("serviceName") or "")
-        add_combo("gRPC 模式", "grpc_mode", ["gun", "multi"], node.get("grpc_mode") or "gun")
+        if not is_wg:
+            section("底层传输方式 (transport)")
+            net = (node.get("network") or node.get("type") or "tcp").lower()
+            if net in ("websocket",):
+                net = "ws"
+            add_combo("传输协议 (network)", "network",
+                      ["tcp", "ws", "grpc", "h2", "httpupgrade", "xhttp", "quic", "kcp"],
+                      net)
+            add_entry("Host", "host", node.get("host") or "")
+            add_entry("路径 (path)", "path", node.get("path") or "")
+            add_entry("gRPC serviceName", "serviceName",
+                      node.get("serviceName") or "")
+            add_combo("gRPC 模式", "grpc_mode", ["gun", "multi"], node.get("grpc_mode") or "gun")
 
-        section("传输层安全 (TLS)")
-        sec = (node.get("security") or node.get("tls") or "none")
-        if str(sec).lower() in ("true", "1"):
-            sec = "tls"
-        add_combo("安全 (security)", "security", ["none", "tls", "reality"], str(sec).lower() or "none")
-        add_entry("SNI", "sni", node.get("sni") or "")
-        add_combo("Fingerprint", "fp",
-                  ["", "chrome", "firefox", "safari", "edge", "ios", "android", "qq", "random", "randomized"],
-                  node.get("fp") or "")
-        add_entry("ALPN", "alpn", node.get("alpn") or "")
-        add_entry("Reality pbk", "pbk", node.get("pbk") or "")
-        add_entry("Reality sid", "sid", node.get("sid") or "")
-        add_entry("SpiderX", "spx", node.get("spx") or "")
+            section("传输层安全 (TLS)")
+            sec = (node.get("security") or node.get("tls") or "none")
+            if str(sec).lower() in ("true", "1"):
+                sec = "tls"
+            add_combo("安全 (security)", "security", ["none", "tls", "reality"], str(sec).lower() or "none")
+            add_entry("SNI", "sni", node.get("sni") or "")
+            add_combo("Fingerprint", "fp",
+                      ["", "chrome", "firefox", "safari", "edge", "ios", "android", "qq", "random", "randomized"],
+                      node.get("fp") or "")
+            add_entry("ALPN", "alpn", node.get("alpn") or "")
+            add_entry("Reality pbk", "pbk", node.get("pbk") or "")
+            add_entry("Reality sid", "sid", node.get("sid") or "")
+            add_entry("SpiderX", "spx", node.get("spx") or "")
 
         tip = ctk.CTkLabel(win, text="保存后写入当前节点；若正在使用该节点将热切换应用", text_color="gray")
         tip.pack(fill="x", padx=12)
@@ -3255,6 +3287,30 @@ class App(ctk.CTk):
                 except Exception:
                     node["port"] = _val("port")
                 node["protocol"] = (_val("protocol") or proto).lower()
+                if node["protocol"] in ("wireguard", "wg") or is_wg:
+                    node["private_key"] = _val("private_key")
+                    node["public_key"] = _val("public_key")
+                    node["preshared_key"] = _val("preshared_key")
+                    node["reserved"] = _val("reserved")
+                    node["mtu"] = _val("mtu") or "1280"
+                    node["dns"] = _val("dns")
+                    node["allowed_ips"] = _val("allowed_ips")
+                    # Address 拆分 IPv4/IPv6
+                    addr_all = _val("wg_address")
+                    v4, v6 = "", ""
+                    for part in re.split(r"[\s,;]+", addr_all or ""):
+                        part = part.strip()
+                        if not part:
+                            continue
+                        base = part.split("/")[0].strip().strip("[]")
+                        if ":" in base and not v6:
+                            v6 = part if "/" in part else (base + "/128")
+                        elif base.count(".") == 3 and not v4:
+                            v4 = part if "/" in part else (base + "/32")
+                    if v4:
+                        node["ip"] = v4
+                    if v6:
+                        node["ipv6"] = v6
                 uid = _val("uuid")
                 if uid:
                     node["uuid"] = uid
@@ -9299,6 +9355,29 @@ class App(ctk.CTk):
             fe = getattr(self, "filter_entry", None)
             if fe is not None:
                 fe.delete(0, "end")
+        except Exception:
+            pass
+
+
+    def _align_search_url_fields(self):
+        """按实测像素：搜索右缘=规则模式右缘，URL右缘=字体13右缘。"""
+        try:
+            self.update_idletasks()
+            sb = getattr(self, "search_box", None)
+            ub = getattr(self, "url_box", None)
+            mc = getattr(self, "mode_combo", None)
+            fc = getattr(self, "font_combo", None)
+            if not sb or not ub or not mc or not fc:
+                return
+            s_left = sb.winfo_rootx()
+            m_right = mc.winfo_rootx() + max(mc.winfo_width(), 1)
+            w1 = max(160, int(m_right - s_left))
+            sb.configure(width=w1)
+            self.update_idletasks()
+            u_left = ub.winfo_rootx()
+            f_right = fc.winfo_rootx() + max(fc.winfo_width(), 1)
+            w2 = max(200, int(f_right - u_left))
+            ub.configure(width=w2)
         except Exception:
             pass
 
