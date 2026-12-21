@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.2"
+APP_VERSION = "0.30.3"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2459,23 +2459,30 @@ class App(ctk.CTk):
         )
         self.search_box.grid(row=0, column=0, sticky="ew", padx=(0, 8), pady=(0, 6))
         self.search_box.grid_propagate(False)
+        try:
+            self.filter_var = ctk.StringVar(value="")
+        except Exception:
+            self.filter_var = None
         self.filter_entry = ctk.CTkEntry(
             self.search_box, height=28, border_width=0,
             fg_color="transparent", placeholder_text="节点搜索",
             font=_field_font,
+            textvariable=self.filter_var if getattr(self, "filter_var", None) is not None else None,
         )
         self.filter_entry.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=2)
         self.clear_search_btn = ctk.CTkButton(
             self.search_box, text="×", width=26, height=26, corner_radius=4,
             fg_color="transparent", hover_color=("#E2E8F0", "#334155"),
             text_color=("#64748B", "#94A3B8"),
-            command=self.clear_node_filter,
+            command=lambda: self.clear_node_filter(),
         )
         self.clear_search_btn.pack(side="right", padx=(0, 4), pady=2)
         try:
             self.filter_entry.bind("<Return>", lambda e: self._search_enter())
             self.filter_entry.bind("<Escape>", lambda e: self.clear_node_filter())
             self.filter_entry.bind("<KeyRelease>", lambda e: self._schedule_search())
+            if self.filter_var is not None:
+                self.filter_var.trace_add("write", lambda *_: self._schedule_search())
         except Exception:
             pass
 
@@ -8997,13 +9004,12 @@ class App(ctk.CTk):
             pass
 
     def _on_window_map(self, event=None):
-        """最小化恢复：轻量重绘，避免黑屏/卡顿（不改 geometry、不做半透明闪烁）。"""
+        """最小化恢复：强制重绘，避免整窗黑屏。"""
         try:
             if event is not None and getattr(event, "widget", None) is not self:
                 return
         except Exception:
             return
-        # 忽略初始化阶段的 Map
         if not getattr(self, "_ui_ready", False):
             return
         if getattr(self, "_map_busy", False):
@@ -9016,23 +9022,38 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
-        def _light_refresh():
+        def _redraw():
             try:
-                if hasattr(self, "tree") and self.tree is not None:
-                    try:
-                        self.tree.update_idletasks()
-                    except Exception:
-                        pass
-                self.update_idletasks()
+                self._suspend_ui_refresh = False
             except Exception:
                 pass
             try:
-                self.after(80, _finish)
+                # Windows DWM 黑屏常见缓解：短暂改 alpha 触发合成
+                self.attributes("-alpha", 0.99)
+            except Exception:
+                pass
+            try:
+                self.lift()
+                self.update_idletasks()
+                self.update()
+            except Exception:
+                pass
+            try:
+                self.attributes("-alpha", 1.0)
+            except Exception:
+                pass
+            try:
+                if hasattr(self, "tree") and self.tree is not None:
+                    self.tree.update_idletasks()
+            except Exception:
+                pass
+            try:
+                self.after(100, _finish)
             except Exception:
                 _finish()
 
         try:
-            self.after(20, _light_refresh)
+            self.after(30, _redraw)
         except Exception:
             _finish()
 
@@ -9775,28 +9796,44 @@ class App(ctk.CTk):
 
 
     def apply_node_filter(self):
+        txt = ""
         try:
-            fe = getattr(self, "filter_entry", None)
-            txt = (fe.get() if fe is not None else "") or ""
-            if txt.strip() in ("节点搜索", "搜索节点"):
-                txt = ""
-            self.filter_text = txt
+            fv = getattr(self, "filter_var", None)
+            if fv is not None:
+                txt = str(fv.get() or "")
         except Exception:
-            self.filter_text = ""
+            txt = ""
+        if not txt:
+            try:
+                fe = getattr(self, "filter_entry", None)
+                txt = (fe.get() if fe is not None else "") or ""
+            except Exception:
+                txt = ""
+        if txt.strip() in ("节点搜索", "搜索节点"):
+            txt = ""
+        self.filter_text = txt
         try:
             self._last_refresh_ts = 0
             self._suspend_ui_refresh = False
             self._refreshing_list = False
         except Exception:
             pass
-        self.refresh_node_list(keep_selection=True, resort=False)
-        if self.filter_text.strip():
+        # 直接刷表，避免被其它节流吞掉
+        try:
+            self._refresh_node_list_impl(keep_selection=True, resort=False)
+        except Exception:
             try:
-                self.log("节点搜索：%s" % self.filter_text.strip())
+                self.refresh_node_list(keep_selection=True, resort=False)
             except Exception:
                 pass
 
     def clear_node_filter(self):
+        try:
+            fv = getattr(self, "filter_var", None)
+            if fv is not None:
+                fv.set("")
+        except Exception:
+            pass
         try:
             fe = getattr(self, "filter_entry", None)
             if fe is not None:
@@ -9813,11 +9850,13 @@ class App(ctk.CTk):
             self._refreshing_list = False
         except Exception:
             pass
-        self.refresh_node_list(keep_selection=False, resort=False)
         try:
-            self.log("已清除节点搜索过滤")
+            self._refresh_node_list_impl(keep_selection=False, resort=False)
         except Exception:
-            pass
+            try:
+                self.refresh_node_list(keep_selection=False, resort=False)
+            except Exception:
+                pass
 
     def on_lan_option(self):
         self.allow_lan = bool(self.lan_check.get())
@@ -10092,9 +10131,22 @@ class App(ctk.CTk):
 
             kw = ""
             try:
-                kw = (getattr(self, "filter_text", None) or "").strip().lower()
+                fv = getattr(self, "filter_var", None)
+                if fv is not None:
+                    kw = str(fv.get() or "").strip().lower()
             except Exception:
                 kw = ""
+            if not kw:
+                try:
+                    kw = (getattr(self, "filter_text", None) or "").strip().lower()
+                except Exception:
+                    kw = ""
+            if kw in ("节点搜索", "搜索节点"):
+                kw = ""
+            try:
+                self.filter_text = kw
+            except Exception:
+                pass
 
             prev = self._selected_label if keep_selection else None
             shown = 0
@@ -11501,6 +11553,43 @@ class App(ctk.CTk):
         workers = min(chosen, max(1, total))
         timeout = float(getattr(self, "test_timeout", DEFAULT_TEST_TIMEOUT) or DEFAULT_TEST_TIMEOUT)
         self.log(f"开始并行测速：{total} 个节点，并发 {workers}，超时 {timeout}s（真实代理延迟，对齐 v2rayN）")
+        # 优先批量真实延迟（单次拉起 Xray，多入站），显著快于逐个起核心
+        batch_done = {}
+        try:
+            xp = None
+            try:
+                xp = find_xray()
+            except Exception:
+                xp = getattr(self, "xray_path", None)
+            xray_targets = []
+            for i, n in targets:
+                pr = str((n or {}).get("protocol") or "").lower()
+                if pr in ("wireguard", "wg", "anytls", "masque", "tuic", "hysteria", "hysteria2", "hy2"):
+                    continue
+                xray_targets.append((i, n))
+            # 分批，避免一次配置过大
+            chunk = 24
+            for off in range(0, len(xray_targets), chunk):
+                if getattr(self, "_halt_actions", False):
+                    break
+                part = xray_targets[off:off + chunk]
+                nodes_part = [n for _, n in part]
+                try:
+                    res = batch_real_delay_test(nodes_part, str(xp), self.core_dir, timeout=timeout)
+                except Exception:
+                    res = {}
+                for local_i, global_i in enumerate([gi for gi, _ in part]):
+                    ms = res.get(local_i)
+                    if ms is not None:
+                        batch_done[global_i] = int(ms)
+            if batch_done:
+                self.log("批量真实测速完成：%d/%d" % (len(batch_done), total))
+        except Exception as _be:
+            try:
+                self.log("批量测速跳过：%s" % _be)
+            except Exception:
+                pass
+
         try:
             if not has_ipv6_connectivity():
                 if not getattr(self, "_logged_no_ipv6", False):
@@ -11516,6 +11605,8 @@ class App(ctk.CTk):
         def _one(pair):
             i, node = pair
             try:
+                if i in batch_done:
+                    return i, batch_done[i]
                 if not isinstance(node, dict):
                     return i, None
                 if getattr(self, "_halt_actions", False):
