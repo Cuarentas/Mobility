@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.3"
+APP_VERSION = "0.30.4"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1462,7 +1462,7 @@ def http_delay_through_proxy(http_port: int, timeout: float = 5.0):
 
 
 def real_http_delay_one(node, core_path, work_dir, timeout=5.0):
-    """经 Xray 真实代理访问 generate_204。不可用返回 None（对齐 v2rayN）。"""
+    """经 Xray 真实代理访问 generate_204。不可用返回 None（）。"""
     import json, os, subprocess, time
     from pathlib import Path
     try:
@@ -1844,7 +1844,7 @@ def tcp_ping(host: str, port: int, timeout: float = TEST_TIMEOUT) -> int | None:
 
 
 def build_ws_settings(node: dict, sni: str = "") -> dict:
-    """WebSocket 配置（对齐 v2rayN / Xray）。
+    """WebSocket 配置（ / Xray）。
 
     path 含 ?ed=2048 时：拆成 path + maxEarlyData + earlyDataHeaderName，
     避免部分核心把带 query 的 path 匹配失败导致 503。
@@ -2205,6 +2205,38 @@ def build_outbound(node: dict) -> dict:
             "settings": {"servers": [server]},
         }
 
+    if protocol in ("shadowsocks", "ss"):
+        addr = str(node.get("address") or node.get("server") or "").strip()
+        try:
+            port = int(node.get("port") or 0)
+        except Exception:
+            port = 0
+        method = str(node.get("method") or node.get("cipher") or "aes-256-gcm").strip() or "aes-256-gcm"
+        password = str(node.get("password") or node.get("pass") or "").strip()
+        if not addr or port <= 0 or not password:
+            return None
+        stream = {"network": "tcp"}
+        # 可选插件
+        plugin = str(node.get("plugin") or "").strip()
+        plugin_opts = str(node.get("plugin_opts") or node.get("pluginOpts") or "").strip()
+        settings = {
+            "servers": [{
+                "address": addr,
+                "port": port,
+                "method": method,
+                "password": password,
+            }]
+        }
+        if plugin:
+            # Xray 用 streamSettings + 部分版本支持 sip003，这里仅标准 ss
+            pass
+        return {
+            "tag": "proxy",
+            "protocol": "shadowsocks",
+            "settings": settings,
+            "streamSettings": stream,
+        }
+
     return None
 
 
@@ -2480,9 +2512,7 @@ class App(ctk.CTk):
         try:
             self.filter_entry.bind("<Return>", lambda e: self._search_enter())
             self.filter_entry.bind("<Escape>", lambda e: self.clear_node_filter())
-            self.filter_entry.bind("<KeyRelease>", lambda e: self._schedule_search())
-            if self.filter_var is not None:
-                self.filter_var.trace_add("write", lambda *_: self._schedule_search())
+            # 仅回车搜索，不在逐字输入时刷新
         except Exception:
             pass
 
@@ -2697,10 +2727,22 @@ class App(ctk.CTk):
         host.grid_columnconfigure(0, weight=1)
         cols = ("type", "name", "address", "port", "net", "group", "delay", "traffic")
         self.node_tree = ttk.Treeview(
-            host, columns=cols, show="headings", selectmode="browse",
+            host, columns=cols, show="headings", selectmode="extended",
             style="Mobility.Treeview", height=22,
         )
         self._tree_sort_col = "delay"
+        try:
+            self.tree.bind("<Control-a>", self._tree_select_all)
+            self.tree.bind("<Control-A>", self._tree_select_all)
+            self.tree.bind("<Control-c>", self._tree_copy_nodes)
+            self.tree.bind("<Control-C>", self._tree_copy_nodes)
+            self.tree.bind("<Control-v>", self._tree_paste_nodes)
+            self.tree.bind("<Control-V>", self._tree_paste_nodes)
+            self.bind("<Control-v>", self._tree_paste_nodes)
+            self.bind("<Control-V>", self._tree_paste_nodes)
+        except Exception:
+            pass
+
         self._tree_sort_reverse = False
         heads = [
             ("type", "类型", 90), ("name", "别名", 170), ("address", "地址", 120),
@@ -3206,7 +3248,7 @@ class App(ctk.CTk):
             pass
 
     def show_node_info_dialog(self, node):
-        """编辑节点：布局与字段对齐 v2rayN 常用项。"""
+        """编辑节点：布局与字段 常用项。"""
         if not isinstance(node, dict):
             return
         try:
@@ -4354,7 +4396,7 @@ class App(ctk.CTk):
 
 
     def edit_group_dialog(self, group_name: str):
-        """分组编辑（对齐 v2rayN 常用项：别名/URL/自动更新）。"""
+        """分组编辑（ 常用项：别名/URL/自动更新）。"""
         gname = (group_name or "").strip()
         if not gname or gname == "所有":
             return
@@ -4443,7 +4485,7 @@ class App(ctk.CTk):
         ctk.CTkButton(bf, text="取消", width=100, command=win.destroy).pack(side="right", padx=6)
 
     def open_group_context_menu(self, group_name: str, anchor_widget=None):
-        """分组栏右键：编辑/删除/订阅更新（对齐 v2rayN 常用项）。"""
+        """分组栏右键：编辑/删除/订阅更新（ 常用项）。"""
         gname = (group_name or "").strip()
         if gname == "所有":
             try:
@@ -6342,7 +6384,7 @@ class App(ctk.CTk):
             self.log("导出失败：%s" % e)
 
     def open_hotkey_dialog(self):
-        """全局热键设置（对标 v2rayN：按键捕获）。"""
+        """全局热键设置（：按键捕获）。"""
         win = ctk.CTkToplevel(self)
         win.title("全局热键设置")
         win.geometry("480x480")
@@ -8404,6 +8446,87 @@ class App(ctk.CTk):
             merged.append(n)
         return merged
 
+    
+    def _tree_select_all(self, event=None):
+        try:
+            if hasattr(self, "tree") and self.tree is not None:
+                children = self.tree.get_children()
+                if children:
+                    self.tree.selection_set(children)
+            return "break"
+        except Exception:
+            return None
+
+    def _tree_copy_nodes(self, event=None):
+        try:
+            tree = getattr(self, "tree", None)
+            if tree is None:
+                return None
+            sel = tree.selection()
+            if not sel:
+                return None
+            lines = []
+            for iid in sel:
+                n = None
+                try:
+                    n = (getattr(self, "_tree_iid_node", {}) or {}).get(iid)
+                except Exception:
+                    n = None
+                if not isinstance(n, dict):
+                    continue
+                raw = (n.get("raw") or "").strip()
+                if raw:
+                    lines.append(raw)
+                else:
+                    # 退化为可读信息
+                    lines.append("%s	%s	%s	%s" % (
+                        n.get("protocol") or "", n.get("name") or "",
+                        n.get("address") or "", n.get("port") or "",
+                    ))
+            if lines:
+                text = "\n".join(lines)
+                try:
+                    self.clipboard_clear()
+                    self.clipboard_append(text)
+                except Exception:
+                    pass
+                try:
+                    self.log("已复制 %d 条节点" % len(lines))
+                except Exception:
+                    pass
+            return "break"
+        except Exception:
+            return None
+
+    def _tree_paste_nodes(self, event=None):
+        try:
+            # 若焦点在输入框则不拦截
+            try:
+                w = self.focus_get()
+                cls = w.__class__.__name__ if w is not None else ""
+                if "Entry" in cls or "Text" in cls:
+                    return None
+            except Exception:
+                pass
+            try:
+                text = self.clipboard_get()
+            except Exception:
+                text = ""
+            text = (text or "").strip()
+            if not text:
+                return "break"
+            # 复用剪贴板导入逻辑（单节点/多链接）
+            try:
+                self.import_clipboard()
+            except Exception:
+                try:
+                    Thread(target=self.import_clipboard, daemon=True).start()
+                except Exception:
+                    pass
+            return "break"
+        except Exception:
+            return None
+
     def import_clipboard_thread(self):
         Thread(target=self.import_clipboard, daemon=True).start()
 
@@ -10324,7 +10447,7 @@ class App(ctk.CTk):
                         except Exception:
                             pass
                     self._group_bar_btns = {}
-                    # 虚拟分组「所有」：展示全部节点（对齐 v2rayN）
+                    # 虚拟分组「所有」：展示全部节点（）
                     if order and "所有" not in order:
                         order = ["所有"] + list(order)
                     try:
@@ -11552,7 +11675,7 @@ class App(ctk.CTk):
             chosen = TEST_WORKERS_DEFAULT
         workers = min(chosen, max(1, total))
         timeout = float(getattr(self, "test_timeout", DEFAULT_TEST_TIMEOUT) or DEFAULT_TEST_TIMEOUT)
-        self.log(f"开始并行测速：{total} 个节点，并发 {workers}，超时 {timeout}s（真实代理延迟，对齐 v2rayN）")
+        self.log(f"开始并行测速：{total} 个节点，并发 {workers}，超时 {timeout}s（真实代理延迟）")
         # 优先批量真实延迟（单次拉起 Xray，多入站），显著快于逐个起核心
         batch_done = {}
         try:
@@ -11561,6 +11684,12 @@ class App(ctk.CTk):
                 xp = find_xray()
             except Exception:
                 xp = getattr(self, "xray_path", None)
+            try:
+                if not xp or not Path(str(xp)).exists():
+                    self.log("测速：未找到 Xray 核心，无法做真实延迟")
+                    xp = None
+            except Exception:
+                pass
             xray_targets = []
             for i, n in targets:
                 pr = str((n or {}).get("protocol") or "").lower()
@@ -11617,7 +11746,7 @@ class App(ctk.CTk):
                     to = 2.0
                 if to > 8.0:
                     to = 8.0
-                # 仅真实代理延迟（对齐 v2rayN）。TCP 端口通 ≠ 节点可用。
+                # 仅真实代理延迟（）。TCP 端口通 ≠ 节点可用。
                 xp = None
                 try:
                     xp = find_xray()
@@ -13801,7 +13930,7 @@ class App(ctk.CTk):
                 proxy["dns"] = [x.strip() for x in dns.replace(";", ",").split(",") if x.strip()]
             elif isinstance(dns, list):
                 proxy["dns"] = dns
-            # 未写 allowed-ips 时默认全通（对齐 v2rayN/Clash）
+            # 未写 allowed-ips 时默认全通（/Clash）
             if not proxy.get("allowed-ips"):
                 proxy["allowed-ips"] = ["0.0.0.0/0", "::/0"]
         else:
