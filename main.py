@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.99"
+APP_VERSION = "0.30.0"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2228,6 +2228,11 @@ class App(ctk.CTk):
         self._xray_ver = "未知"
         self.tun_enabled = False
         self.tun_settings = dict(DEFAULT_TUN_SETTINGS)
+        self.policy_groups = []
+        self.chain_proxy = {"enabled": False, "pre_key": ""}
+        self.custom_config_text = ""
+        self.custom_outbounds = []
+        self.active_policy_group = ""
         self.routing_extra_direct = ""
         self.routing_extra_proxy = ""
         self.routing_extra_block = ""
@@ -4645,19 +4650,11 @@ class App(ctk.CTk):
                         pass
             return _do
 
-        def _todo(name):
-            def _do():
-                try:
-                    self.log("功能开发中：%s（后续版本开放）" % name)
-                except Exception:
-                    pass
-            return _do
-
         advanced = sorted([
-            ("添加策略组", _todo("添加策略组")),
-            ("添加链式代理", _todo("添加链式代理")),
-            ("添加自定义配置", _todo("添加自定义配置")),
-            ("添加自定义出站", _todo("添加自定义出站")),
+            ("添加策略组", self.open_policy_group_dialog),
+            ("添加链式代理", self.open_chain_proxy_dialog),
+            ("添加自定义配置", self.open_custom_config_dialog),
+            ("添加自定义出站", self.open_custom_outbound_dialog),
         ], key=lambda a: (len(a[0]), a[0]))
 
         protos = sorted([
@@ -5664,6 +5661,280 @@ class App(ctk.CTk):
         bf.pack(fill="x", padx=16, pady=16)
         ctk.CTkButton(bf, text="保存", width=90, command=ok).pack(side="right", padx=4)
         ctk.CTkButton(bf, text="取消", width=90, command=win.destroy).pack(side="right")
+
+
+    def open_policy_group_dialog(self):
+        win = ctk.CTkToplevel(self)
+        win.title("策略组")
+        win.geometry("520x560")
+        try:
+            win.transient(self); win.grab_set()
+        except Exception:
+            pass
+        ctk.CTkLabel(win, text="策略组", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w", padx=16, pady=(14, 4))
+        ctk.CTkLabel(win, text="多选节点作为成员；启动时代理将按策略从组内选节点。", font=("Microsoft YaHei UI", 11), text_color=("gray40", "gray60")).pack(anchor="w", padx=16)
+        form = ctk.CTkFrame(win, fg_color="transparent")
+        form.pack(fill="both", expand=True, padx=16)
+        row = ctk.CTkFrame(form, fg_color="transparent"); row.pack(fill="x", pady=4)
+        ctk.CTkLabel(row, text="组名", width=80, anchor="w").pack(side="left")
+        name_e = ctk.CTkEntry(row, width=280); name_e.pack(side="left", padx=6); name_e.insert(0, "策略组1")
+        row2 = ctk.CTkFrame(form, fg_color="transparent"); row2.pack(fill="x", pady=4)
+        ctk.CTkLabel(row2, text="策略", width=80, anchor="w").pack(side="left")
+        strat = ctk.CTkComboBox(row2, values=["最低延迟", "故障转移", "轮询"], width=160, state="readonly")
+        strat.set("最低延迟"); strat.pack(side="left", padx=6)
+        ctk.CTkLabel(form, text="成员节点", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(10, 4))
+        box = ctk.CTkScrollableFrame(form, height=280); box.pack(fill="both", expand=True)
+        vars_map = []
+        for n in list(self.nodes or [])[:500]:
+            if not isinstance(n, dict):
+                continue
+            label = (n.get("name") or n.get("address") or "node")[:60]
+            try:
+                key = node_key(n)
+            except Exception:
+                key = label
+            var = ctk.BooleanVar(value=False)
+            ctk.CTkCheckBox(box, text=label, variable=var).pack(anchor="w", pady=2)
+            vars_map.append((var, key))
+        def on_ok():
+            name = (name_e.get() or "").strip() or "策略组"
+            keys = [k for v, k in vars_map if v.get()]
+            if not keys:
+                self.log("策略组未选择成员"); return
+            groups = [g for g in list(getattr(self, "policy_groups", []) or []) if (g.get("name") or "") != name]
+            groups.append({"name": name, "keys": keys, "strategy": strat.get() or "最低延迟"})
+            self.policy_groups = groups
+            self.active_policy_group = name
+            self.save_settings()
+            self.log("已保存策略组「%s」（%d 节点）" % (name, len(keys)))
+            try: win.destroy()
+            except Exception: pass
+        bf = ctk.CTkFrame(win, fg_color="transparent"); bf.pack(fill="x", padx=16, pady=12)
+        ctk.CTkButton(bf, text="保存", width=100, command=on_ok).pack(side="right", padx=6)
+        ctk.CTkButton(bf, text="取消", width=100, command=win.destroy).pack(side="right")
+
+    def open_chain_proxy_dialog(self):
+        win = ctk.CTkToplevel(self)
+        win.title("链式代理"); win.geometry("480x340")
+        try:
+            win.transient(self); win.grab_set()
+        except Exception:
+            pass
+        ctk.CTkLabel(win, text="链式代理", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w", padx=16, pady=(14, 4))
+        ctk.CTkLabel(win, text="最终节点经前置节点建连（Xray dialerProxy / Mihomo dialer-proxy）", font=("Microsoft YaHei UI", 11), text_color=("gray40", "gray60")).pack(anchor="w", padx=16)
+        ch = dict(getattr(self, "chain_proxy", {}) or {})
+        en_var = ctk.BooleanVar(value=bool(ch.get("enabled")))
+        ctk.CTkCheckBox(win, text="启用链式代理", variable=en_var).pack(anchor="w", padx=16, pady=8)
+        ctk.CTkLabel(win, text="前置节点", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", padx=16)
+        names, key_by_name = [], {}
+        for n in list(self.nodes or [])[:500]:
+            if not isinstance(n, dict): continue
+            label = (n.get("name") or n.get("address") or "node")[:50]
+            try: key = node_key(n)
+            except Exception: key = label
+            base, i = label, 1
+            while label in key_by_name:
+                label = "%s (%d)" % (base, i); i += 1
+            names.append(label); key_by_name[label] = key
+        pre = ctk.CTkComboBox(win, values=names or ["（无节点）"], width=400, state="readonly")
+        if names:
+            pick = names[0]
+            for lb, k in key_by_name.items():
+                if k == (ch.get("pre_key") or ""): pick = lb; break
+            pre.set(pick)
+        else:
+            pre.set("（无节点）")
+        pre.pack(anchor="w", padx=16, pady=6)
+        def on_ok():
+            self.chain_proxy = {"enabled": bool(en_var.get()), "pre_key": key_by_name.get(pre.get(), "")}
+            self.save_settings()
+            self.log("链式代理：%s" % ("开启" if en_var.get() else "关闭"))
+            try: win.destroy()
+            except Exception: pass
+        bf = ctk.CTkFrame(win, fg_color="transparent"); bf.pack(fill="x", padx=16, pady=12)
+        ctk.CTkButton(bf, text="保存", width=100, command=on_ok).pack(side="right", padx=6)
+        ctk.CTkButton(bf, text="取消", width=100, command=win.destroy).pack(side="right")
+
+    def open_custom_config_dialog(self):
+        win = ctk.CTkToplevel(self)
+        win.title("自定义配置"); win.geometry("560x520")
+        try:
+            win.transient(self); win.grab_set()
+        except Exception:
+            pass
+        ctk.CTkLabel(win, text="自定义配置", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w", padx=16, pady=(14, 4))
+        ctk.CTkLabel(win, text="粘贴 JSON（Xray/sing-box）或 YAML（Mihomo）片段，将深度合并到生成配置。", font=("Microsoft YaHei UI", 11), text_color=("gray40", "gray60")).pack(anchor="w", padx=16)
+        tb = ctk.CTkTextbox(win, height=360); tb.pack(fill="both", expand=True, padx=16, pady=6)
+        try: tb.insert("1.0", getattr(self, "custom_config_text", "") or "")
+        except Exception: pass
+        def on_ok():
+            try: self.custom_config_text = tb.get("1.0", "end").strip()
+            except Exception: self.custom_config_text = ""
+            self.save_settings(); self.log("自定义配置已保存（%d 字符）" % len(self.custom_config_text or ""))
+            try: win.destroy()
+            except Exception: pass
+        bf = ctk.CTkFrame(win, fg_color="transparent"); bf.pack(fill="x", padx=16, pady=12)
+        ctk.CTkButton(bf, text="保存", width=100, command=on_ok).pack(side="right", padx=6)
+        ctk.CTkButton(bf, text="清空", width=100, command=lambda: tb.delete("1.0", "end")).pack(side="right", padx=6)
+        ctk.CTkButton(bf, text="取消", width=100, command=win.destroy).pack(side="right")
+
+    def open_custom_outbound_dialog(self):
+        win = ctk.CTkToplevel(self)
+        win.title("自定义出站"); win.geometry("480x400")
+        try:
+            win.transient(self); win.grab_set()
+        except Exception:
+            pass
+        ctk.CTkLabel(win, text="自定义出站", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w", padx=16, pady=(14, 4))
+        form = ctk.CTkFrame(win, fg_color="transparent"); form.pack(fill="x", padx=16, pady=8)
+        def row_entry(label, default=""):
+            r = ctk.CTkFrame(form, fg_color="transparent"); r.pack(fill="x", pady=4)
+            ctk.CTkLabel(r, text=label, width=100, anchor="w").pack(side="left")
+            e = ctk.CTkEntry(r, width=280); e.pack(side="left", padx=6)
+            if default: e.insert(0, default)
+            return e
+        tag_e = row_entry("标签 tag", "custom-out")
+        type_r = ctk.CTkFrame(form, fg_color="transparent"); type_r.pack(fill="x", pady=4)
+        ctk.CTkLabel(type_r, text="类型", width=100, anchor="w").pack(side="left")
+        type_cb = ctk.CTkComboBox(type_r, values=["freedom", "blackhole", "dns", "socks", "http"], width=180, state="readonly")
+        type_cb.set("freedom"); type_cb.pack(side="left", padx=6)
+        server_e = row_entry("服务器(可选)"); port_e = row_entry("端口(可选)")
+        user_e = row_entry("用户(可选)"); pass_e = row_entry("密码(可选)")
+        def on_ok():
+            tag = (tag_e.get() or "").strip() or "custom-out"
+            typ = (type_cb.get() or "freedom").strip()
+            item = {"tag": tag, "type": typ}
+            if server_e.get().strip(): item["server"] = server_e.get().strip()
+            if port_e.get().strip():
+                try: item["port"] = int(port_e.get().strip())
+                except Exception: item["port"] = port_e.get().strip()
+            if user_e.get().strip(): item["user"] = user_e.get().strip()
+            if pass_e.get().strip(): item["pass"] = pass_e.get().strip()
+            outs = [o for o in list(getattr(self, "custom_outbounds", []) or []) if (o.get("tag") or "") != tag]
+            outs.append(item); self.custom_outbounds = outs
+            self.save_settings(); self.log("已添加自定义出站 tag=%s type=%s" % (tag, typ))
+            try: win.destroy()
+            except Exception: pass
+        bf = ctk.CTkFrame(win, fg_color="transparent"); bf.pack(fill="x", padx=16, pady=12)
+        ctk.CTkButton(bf, text="保存", width=100, command=on_ok).pack(side="right", padx=6)
+        ctk.CTkButton(bf, text="取消", width=100, command=win.destroy).pack(side="right")
+
+    def _merge_custom_config(self, cfg: dict) -> dict:
+        text = (getattr(self, "custom_config_text", None) or "").strip()
+        if not text or not isinstance(cfg, dict):
+            return cfg
+        extra = None
+        try:
+            import json as _json
+            extra = _json.loads(text)
+        except Exception:
+            try:
+                import yaml as _yaml  # type: ignore
+                extra = _yaml.safe_load(text)
+            except Exception:
+                try: self.log("自定义配置解析失败，已忽略")
+                except Exception: pass
+                return cfg
+        if not isinstance(extra, dict):
+            return cfg
+        def deep_merge(a, b):
+            if not isinstance(a, dict) or not isinstance(b, dict):
+                return b
+            out = dict(a)
+            for k, v in b.items():
+                if k in out and isinstance(out[k], dict) and isinstance(v, dict):
+                    out[k] = deep_merge(out[k], v)
+                elif k in out and isinstance(out[k], list) and isinstance(v, list):
+                    out[k] = list(out[k]) + list(v)
+                else:
+                    out[k] = v
+            return out
+        try:
+            return deep_merge(cfg, extra)
+        except Exception:
+            return cfg
+
+    def _append_custom_outbounds_xray(self, outbounds: list) -> list:
+        outs = list(outbounds or [])
+        for item in list(getattr(self, "custom_outbounds", []) or []):
+            if not isinstance(item, dict):
+                continue
+            tag = item.get("tag") or "custom-out"
+            typ = (item.get("type") or "freedom").lower()
+            if typ == "freedom":
+                outs.append({"tag": tag, "protocol": "freedom", "settings": {}})
+            elif typ == "blackhole":
+                outs.append({"tag": tag, "protocol": "blackhole", "settings": {}})
+            elif typ == "dns":
+                outs.append({"tag": tag, "protocol": "dns", "settings": {}})
+            elif typ in ("socks", "http"):
+                server = item.get("server") or "127.0.0.1"
+                port = int(item.get("port") or (1080 if typ == "socks" else 8080))
+                users = []
+                if item.get("user"):
+                    users = [{"user": item.get("user"), "pass": item.get("pass") or ""}]
+                srv = {"address": server, "port": port}
+                if users: srv["users"] = users
+                outs.append({"tag": tag, "protocol": typ, "settings": {"servers": [srv]}})
+        return outs
+
+    def _resolve_chain_pre_node(self):
+        ch = dict(getattr(self, "chain_proxy", {}) or {})
+        if not ch.get("enabled"):
+            return None
+        key = ch.get("pre_key") or ""
+        if not key:
+            return None
+        for n in list(self.nodes or []):
+            try:
+                if node_key(n) == key:
+                    return n
+            except Exception:
+                continue
+        return None
+
+    def _apply_policy_group_node(self, node: dict) -> dict:
+        name = (getattr(self, "active_policy_group", None) or "").strip()
+        if not name:
+            return node
+        g = None
+        for x in list(getattr(self, "policy_groups", []) or []):
+            if (x.get("name") or "") == name:
+                g = x; break
+        if not g:
+            return node
+        keys = set(g.get("keys") or [])
+        members = []
+        for n in list(self.nodes or []):
+            try:
+                if node_key(n) in keys:
+                    members.append(n)
+            except Exception:
+                pass
+        if not members:
+            return node
+        strat = g.get("strategy") or "最低延迟"
+        if strat == "轮询":
+            idx = int(getattr(self, "_policy_rr_index", 0) or 0) % len(members)
+            self._policy_rr_index = idx + 1
+            pick = members[idx]
+        elif strat == "故障转移":
+            pick = None
+            for n in members:
+                lat = n.get("latency")
+                if isinstance(lat, (int, float)) and 0 <= lat < 100000:
+                    pick = n; break
+            pick = pick or members[0]
+        else:
+            def lat_key(n):
+                lat = n.get("latency")
+                return lat if isinstance(lat, (int, float)) and lat >= 0 else 10**9
+            pick = sorted(members, key=lat_key)[0]
+        try:
+            self.log("策略组「%s」选用：%s" % (name, (pick.get("name") or "")[:40]))
+        except Exception:
+            pass
+        return pick
 
     def open_routing_dialog(self):
         """路由与分流增强设置。"""
@@ -8953,6 +9224,11 @@ class App(ctk.CTk):
                 "routing_extra_ip_direct": getattr(self, "routing_extra_ip_direct", "") or "",
                 "routing_extra_ip_proxy": getattr(self, "routing_extra_ip_proxy", "") or "",
                 "routing_abroad_only": bool(getattr(self, "routing_abroad_only", False)),
+                "policy_groups": list(getattr(self, "policy_groups", []) or []),
+                "chain_proxy": dict(getattr(self, "chain_proxy", {}) or {}),
+                "custom_config_text": getattr(self, "custom_config_text", "") or "",
+                "custom_outbounds": list(getattr(self, "custom_outbounds", []) or []),
+                "active_policy_group": getattr(self, "active_policy_group", "") or "",
                 "health_check_enabled": bool(getattr(self, "health_check_enabled", False)),
                 "health_check_interval_min": int(getattr(self, "health_check_interval_min", 5) or 5),
                 "notify_enabled": bool(getattr(self, "notify_enabled", False)),
@@ -9106,6 +9382,11 @@ class App(ctk.CTk):
             self.routing_extra_ip_direct = data.get("routing_extra_ip_direct") or ""
             self.routing_extra_ip_proxy = data.get("routing_extra_ip_proxy") or ""
             self.routing_abroad_only = bool(data.get("routing_abroad_only", False))
+            self.policy_groups = list(data.get("policy_groups") or [])
+            self.chain_proxy = dict(data.get("chain_proxy") or {"enabled": False, "pre_key": ""})
+            self.custom_config_text = data.get("custom_config_text") or ""
+            self.custom_outbounds = list(data.get("custom_outbounds") or [])
+            self.active_policy_group = data.get("active_policy_group") or ""
             self.health_check_enabled = bool(data.get("health_check_enabled", True))
             self.notify_enabled = bool(data.get("notify_enabled", True))
             try:
@@ -11592,9 +11873,30 @@ class App(ctk.CTk):
         return rules
 
     def create_config(self, node: dict) -> Path:
+        try:
+            node = self._apply_policy_group_node(node)
+        except Exception:
+            pass
         outbound = build_outbound(node)
         if not outbound:
             raise ValueError("无法生成出站配置")
+        try:
+            pre = self._resolve_chain_pre_node()
+            if pre is not None:
+                pre_ob = build_outbound(pre)
+                if pre_ob:
+                    pre_ob["tag"] = "chain-pre"
+                    outbound.setdefault("streamSettings", {})
+                    outbound["streamSettings"].setdefault("sockopt", {})
+                    outbound["streamSettings"]["sockopt"]["dialerProxy"] = "chain-pre"
+                    self._chain_pre_outbound = pre_ob
+                    self.log("链式代理已启用，前置：%s" % ((pre.get("name") or "")[:40]))
+                else:
+                    self._chain_pre_outbound = None
+            else:
+                self._chain_pre_outbound = None
+        except Exception:
+            self._chain_pre_outbound = None
         try:
             ss = outbound.get("streamSettings") or {}
             self.log(
@@ -11616,6 +11918,16 @@ class App(ctk.CTk):
             {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "AsIs"}},
             {"tag": "block", "protocol": "blackhole"},
         ]
+        try:
+            pre_ob = getattr(self, "_chain_pre_outbound", None)
+            if pre_ob:
+                outbounds.insert(1, pre_ob)
+        except Exception:
+            pass
+        try:
+            outbounds = self._append_custom_outbounds_xray(outbounds)
+        except Exception:
+            pass
         if mode == "直连模式":
             # 把 direct 放第一位作为默认
             outbounds = [
@@ -11767,6 +12079,10 @@ class App(ctk.CTk):
 
 
 
+        try:
+            config = self._merge_custom_config(config)
+        except Exception:
+            pass
         config_path = self.core_dir / "config.json"
         with open(config_path, "w", encoding="utf-8") as f:
             json.dump(config, f, indent=2, ensure_ascii=False)
@@ -13297,7 +13613,28 @@ class App(ctk.CTk):
 
     def create_mihomo_config(self, node: dict, socks_port: int, http_port: int, enable_tun: bool) -> Path:
         """生成 Mihomo (Clash Meta) 配置。"""
+        try:
+            node = self._apply_policy_group_node(node)
+        except Exception:
+            pass
         proxy = self.node_to_mihomo_proxy(node)
+        # 链式代理
+        try:
+            pre = self._resolve_chain_pre_node()
+            if pre is not None:
+                pre_p = self.node_to_mihomo_proxy(pre)
+                if pre_p:
+                    pre_name = str(pre_p.get("name") or "chain-pre")
+                    pre_p["name"] = pre_name
+                    proxy["dialer-proxy"] = pre_name
+                    self._chain_pre_mihomo = pre_p
+                    self.log("Mihomo 链式代理已启用，前置：%s" % pre_name[:40])
+                else:
+                    self._chain_pre_mihomo = None
+            else:
+                self._chain_pre_mihomo = None
+        except Exception:
+            self._chain_pre_mihomo = None
         # 代理名避免特殊符号导致分组引用失败
         pname = str(proxy.get("name") or "node").strip() or "node"
         proxy["name"] = pname
@@ -13439,6 +13776,53 @@ class App(ctk.CTk):
                 "override-destination": False,
             })
             cfg["sniffer"] = sn
+        except Exception:
+            pass
+        # 注入链式前置与自定义出站
+        try:
+            proxies = list(cfg.get("proxies") or [])
+            pre_p = getattr(self, "_chain_pre_mihomo", None)
+            if pre_p and all((x.get("name") != pre_p.get("name")) for x in proxies if isinstance(x, dict)):
+                proxies.insert(0, pre_p)
+            for item in list(getattr(self, "custom_outbounds", []) or []):
+                if not isinstance(item, dict):
+                    continue
+                typ = (item.get("type") or "").lower()
+                tag = item.get("tag") or "custom-out"
+                if typ == "socks":
+                    proxies.append({"name": tag, "type": "socks", "server": item.get("server") or "127.0.0.1",
+                                    "port": int(item.get("port") or 1080),
+                                    "username": item.get("user") or "", "password": item.get("pass") or ""})
+                elif typ == "http":
+                    proxies.append({"name": tag, "type": "http", "server": item.get("server") or "127.0.0.1",
+                                    "port": int(item.get("port") or 8080),
+                                    "username": item.get("user") or "", "password": item.get("pass") or ""})
+            cfg["proxies"] = proxies
+        except Exception:
+            pass
+        try:
+            cfg = self._merge_custom_config(cfg)
+        except Exception:
+            pass
+        try:
+            proxies = list(cfg.get("proxies") or [])
+            pre_p = getattr(self, "_chain_pre_mihomo", None)
+            if pre_p and all((x.get("name") != pre_p.get("name")) for x in proxies if isinstance(x, dict)):
+                proxies.insert(0, pre_p)
+            for item in list(getattr(self, "custom_outbounds", []) or []):
+                if not isinstance(item, dict):
+                    continue
+                typ = (item.get("type") or "").lower()
+                tag = item.get("tag") or "custom-out"
+                if typ == "socks":
+                    proxies.append({"name": tag, "type": "socks", "server": item.get("server") or "127.0.0.1", "port": int(item.get("port") or 1080), "username": item.get("user") or "", "password": item.get("pass") or ""})
+                elif typ == "http":
+                    proxies.append({"name": tag, "type": "http", "server": item.get("server") or "127.0.0.1", "port": int(item.get("port") or 8080), "username": item.get("user") or "", "password": item.get("pass") or ""})
+            cfg["proxies"] = proxies
+        except Exception:
+            pass
+        try:
+            cfg = self._merge_custom_config(cfg)
         except Exception:
             pass
         # Mihomo 支持 JSON

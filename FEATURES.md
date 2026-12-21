@@ -26,3 +26,10 @@
 
 ## 说明
 使用前请阅读仓库 README 中的免责声明。
+
+## v0.30.0
+- 策略组：配置项中可添加策略组（最低延迟/故障转移/轮询），启动时自动选用
+- 链式代理：可选前置节点，Xray dialerProxy / Mihomo dialer-proxy
+- 自定义配置：JSON/YAML 片段深度合并进核心配置
+- 自定义出站：freedom/blackhole/dns/socks/http，路由可引用 tag
+- 取消搜索/URL 多次对齐刷新，仅启动对齐一次
