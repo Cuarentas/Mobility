@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.96"
+APP_VERSION = "0.29.97"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2464,6 +2464,7 @@ class App(ctk.CTk):
         try:
             self.after(100, self._align_search_url_fields)
             self.after(350, self._align_search_url_fields)
+            self.after(800, self._align_search_url_fields)
         except Exception:
             pass
 
@@ -9360,7 +9361,7 @@ class App(ctk.CTk):
 
 
     def _align_search_url_fields(self):
-        """按实测像素：搜索右缘=规则模式右缘，URL右缘=字体13右缘。"""
+        """搜索右缘对齐「规则模式」；URL 右缘对齐「13」。"""
         try:
             self.update_idletasks()
             sb = getattr(self, "search_box", None)
@@ -9369,15 +9370,40 @@ class App(ctk.CTk):
             fc = getattr(self, "font_combo", None)
             if not sb or not ub or not mc or not fc:
                 return
-            s_left = sb.winfo_rootx()
-            m_right = mc.winfo_rootx() + max(mc.winfo_width(), 1)
-            w1 = max(160, int(m_right - s_left))
-            sb.configure(width=w1)
+            # 用父容器相对坐标，避免 rootx 在未映射时为 0
+            def _right(w):
+                try:
+                    return int(w.winfo_x() + max(w.winfo_width(), 1))
+                except Exception:
+                    return 0
+            def _left(w):
+                try:
+                    return int(w.winfo_x())
+                except Exception:
+                    return 0
+            s_left = _left(sb)
+            m_right = _right(mc)
+            # 规则模式在 row2，搜索在 row1，同一 left_col 下 x 可比
+            w1 = m_right - s_left if m_right > s_left else 0
+            if w1 < 200:
+                # 回退：并发(72)+间隙+模式(120)+标签约 285
+                w1 = 285
+            sb.configure(width=int(w1))
+            try:
+                sb.pack_propagate(False)
+            except Exception:
+                pass
             self.update_idletasks()
-            u_left = ub.winfo_rootx()
-            f_right = fc.winfo_rootx() + max(fc.winfo_width(), 1)
-            w2 = max(200, int(f_right - u_left))
-            ub.configure(width=w2)
+            u_left = _left(ub)
+            f_right = _right(fc)
+            w2 = f_right - u_left if f_right > u_left else 0
+            if w2 < 240:
+                w2 = 400
+            ub.configure(width=int(w2))
+            try:
+                ub.pack_propagate(False)
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -9387,9 +9413,16 @@ class App(ctk.CTk):
             self.filter_text = (fe.get() if fe is not None else "") or ""
         except Exception:
             self.filter_text = ""
-        self.refresh_node_list(keep_selection=True)
+        # 搜索强制刷新，不受 0.35s 节流影响
+        try:
+            self._last_refresh_ts = 0
+        except Exception:
+            pass
+        self.refresh_node_list(keep_selection=True, resort=False)
         if self.filter_text.strip():
             self.log(f"节点搜索：{self.filter_text.strip()}")
+        else:
+            self.log("已清除节点搜索过滤")
 
     def clear_node_filter(self):
         if hasattr(self, "filter_entry"):
@@ -9693,6 +9726,20 @@ class App(ctk.CTk):
                 favs = set()
             fav_nodes = []
             for n in self.nodes:
+                if kw:
+                    try:
+                        blob = "%s %s %s %s %s %s" % (
+                            n.get("name") or "",
+                            n.get("_label") or "",
+                            n.get("address") or "",
+                            n.get("protocol") or "",
+                            n.get("_group") or n.get("group") or "",
+                            n.get("port") or "",
+                        )
+                        if kw not in blob.lower():
+                            continue
+                    except Exception:
+                        pass
                 try:
                     nk = node_key(n)
                 except Exception:
