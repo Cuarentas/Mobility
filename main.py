@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.7"
+APP_VERSION = "0.30.8"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -9875,19 +9875,9 @@ class App(ctk.CTk):
         except Exception:
             pass
 
-    def _search_enter(self):
-        """回车立即搜索，保留关键字。"""
-        try:
-            job = getattr(self, "_search_job", None)
-            if job is not None:
-                self.after_cancel(job)
-                self._search_job = None
-        except Exception:
-            pass
-        try:
-            self.apply_node_filter()
-        except Exception:
-            pass
+    def _search_enter(self, event=None):
+        self.apply_node_filter()
+        return "break"
 
 
     def _align_search_url_fields(self):
@@ -9919,18 +9909,12 @@ class App(ctk.CTk):
     def apply_node_filter(self):
         txt = ""
         try:
-            fv = getattr(self, "filter_var", None)
-            if fv is not None:
-                txt = str(fv.get() or "")
+            fe = getattr(self, "filter_entry", None)
+            if fe is not None:
+                txt = (fe.get() or "").strip()
         except Exception:
             txt = ""
-        if not txt:
-            try:
-                fe = getattr(self, "filter_entry", None)
-                txt = (fe.get() if fe is not None else "") or ""
-            except Exception:
-                txt = ""
-        if txt.strip() in ("节点搜索", "搜索节点"):
+        if txt in ("搜索节点", "节点搜索"):
             txt = ""
         self.filter_text = txt
         try:
@@ -9939,7 +9923,6 @@ class App(ctk.CTk):
             self._refreshing_list = False
         except Exception:
             pass
-        # 直接刷表，避免被其它节流吞掉
         try:
             self._refresh_node_list_impl(keep_selection=True, resort=False)
         except Exception:
@@ -9948,20 +9931,12 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
+
     def clear_node_filter(self):
-        try:
-            fv = getattr(self, "filter_var", None)
-            if fv is not None:
-                fv.set("")
-        except Exception:
-            pass
         try:
             fe = getattr(self, "filter_entry", None)
             if fe is not None:
-                try:
-                    fe.delete(0, "end")
-                except Exception:
-                    pass
+                fe.delete(0, "end")
         except Exception:
             pass
         self.filter_text = ""
@@ -9978,6 +9953,7 @@ class App(ctk.CTk):
                 self.refresh_node_list(keep_selection=False, resort=False)
             except Exception:
                 pass
+
 
     def on_lan_option(self):
         self.allow_lan = bool(self.lan_check.get())
@@ -11673,6 +11649,8 @@ class App(ctk.CTk):
             chosen = TEST_WORKERS_DEFAULT
         workers = min(chosen, max(1, total))
         timeout = float(getattr(self, "test_timeout", DEFAULT_TEST_TIMEOUT) or DEFAULT_TEST_TIMEOUT)
+        if timeout > 3.0:
+            timeout = 3.0
         self.log(f"开始并行测速：{total} 个节点，并发 {workers}，超时 {timeout}s")
         try:
             if not has_ipv6_connectivity():
@@ -11693,70 +11671,24 @@ class App(ctk.CTk):
                     return i, None
                 if getattr(self, "_halt_actions", False):
                     return i, None
-                proto = str(node.get("protocol") or "").lower()
-                ports = []
                 try:
                     p0 = int(node.get("port") or 0)
                 except Exception:
                     p0 = 0
-                if p0 > 0:
-                    ports.append(p0)
-                # 协议附加端口
-                if proto in ("masque",):
-                    for p in (443, 8443, 8095, 2053, 2083, 2087, 2096, 8880, 50443):
-                        if p not in ports:
-                            ports.append(p)
-                elif proto in ("wireguard", "wg"):
-                    for p in (ports[:1] or [51820]) + [443, 51820, 2408, 4500]:
-                        if p not in ports:
-                            ports.append(p)
-                elif proto in ("tuic", "hysteria", "hysteria2", "hy2"):
-                    for p in (ports[:1] or [443]) + [443, 8443, 25565]:
-                        if p not in ports:
-                            ports.append(p)
-                elif not ports:
-                    ports = [443]
-
                 hosts = extract_hosts_from_node(node)
-                if not hosts:
+                if not hosts or p0 <= 0:
                     return i, None
-
-                to = float(timeout) if timeout else 5.0
-                if to < 2.0:
-                    to = 2.0
-                if to > 8.0:
-                    to = 8.0
-                # 先 TCP（最通用）
-                attempts = 0
-                max_attempts = 10 if proto == "masque" else 6
-                best = None
-                for h in hosts:
-                    for p in ports[:5]:
-                        if attempts >= max_attempts:
-                            break
-                        attempts += 1
-                        try:
-                            ms = tcp_ping(h, p, timeout=to)
-                        except Exception:
-                            ms = None
-                        if ms is not None:
-                            if best is None or ms < best:
-                                best = ms
-                            # 找到一个可用即可返回（追求速度）
-                            return i, int(ms)
-                    if attempts >= max_attempts:
-                        break
-                # UDP 协议兜底：对 host:port 做 UDP 探测（仅判断可达性）
-                if best is None and proto in ("tuic", "hysteria", "hysteria2", "hy2", "wireguard", "wg"):
-                    for h in hosts[:2]:
-                        for p in ports[:2]:
-                            try:
-                                ms = udp_probe(h, p, timeout=min(2.5, to))
-                            except Exception:
-                                ms = None
-                            if ms is not None:
-                                return i, int(ms)
-                return i, best
+                # 仅测节点自身 host:port 一次，避免多端口拖到 90s+
+                to = float(timeout) if timeout else 3.0
+                if to > 3.0:
+                    to = 3.0
+                if to < 1.5:
+                    to = 1.5
+                try:
+                    ms = tcp_ping(hosts[0], p0, timeout=to)
+                except Exception:
+                    ms = None
+                return i, (int(ms) if ms is not None else None)
             except Exception:
                 return i, None
 
@@ -15262,67 +15194,13 @@ class App(ctk.CTk):
 
 
     
-    def _free_local_ports(self, ports):
-        """结束占用指定本地端口的本软件相关进程（xray/sing-box/mihomo/hysteria），不误杀 v2rayN。"""
+    def _free_local_ports(self, ports=None):
+        """只结束本软件 Popen 持有的核心，绝不按端口/进程名全局 taskkill（避免误杀 v2rayN 的 xray）。"""
         try:
-            ports = [int(p) for p in (ports or []) if p]
-        except Exception:
-            return
-        if not ports:
-            return
-        try:
-            import subprocess as _sp
-            # 先按路径杀本软件核心
-            try:
-                self._kill_our_core_processes()
-            except Exception:
-                pass
-            creation = 0x08000000 if sys.platform == "win32" else 0
-            out = _sp.check_output(
-                ["netstat", "-ano", "-p", "tcp"],
-                creationflags=creation,
-                stderr=_sp.DEVNULL,
-            ).decode("gbk", errors="ignore")
-            pids = set()
-            for line in out.splitlines():
-                low = line.lower()
-                if "listeni" not in low and "侦听" not in line:
-                    # Windows 英文 LISTENING / 中文 侦听
-                    if "LISTENING" not in line:
-                        continue
-                for p in ports:
-                    token = ":%d " % p
-                    token2 = ":%d\t" % p
-                    if token in line or token2 in line or line.strip().endswith(":%d" % p):
-                        parts = line.split()
-                        if parts:
-                            try:
-                                pid = int(parts[-1])
-                                if pid > 0:
-                                    pids.add(pid)
-                            except Exception:
-                                pass
-            my_pid = os.getpid()
-            for pid in pids:
-                if pid == my_pid:
-                    continue
-                # 确认是我们的核心再杀
-                try:
-                    info = _sp.check_output(
-                        ["tasklist", "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"],
-                        creationflags=creation,
-                        stderr=_sp.DEVNULL,
-                    ).decode("gbk", errors="ignore").lower()
-                except Exception:
-                    info = ""
-                if any(x in info for x in ("xray", "sing-box", "singbox", "mihomo", "hysteria", "clash")):
-                    try:
-                        _sp.run(["taskkill", "/PID", str(pid), "/F"], creationflags=creation,
-                                stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
-                    except Exception:
-                        pass
+            self._kill_our_core_processes()
         except Exception:
             pass
+
 
     def start_proxy_thread(self, from_user: bool = False):
         # 测速后自动优选节点会误触发自动启动：仅拦截非用户发起的启动
