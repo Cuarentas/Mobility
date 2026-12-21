@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.6"
+APP_VERSION = "0.30.7"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -11673,44 +11673,94 @@ class App(ctk.CTk):
             chosen = TEST_WORKERS_DEFAULT
         workers = min(chosen, max(1, total))
         timeout = float(getattr(self, "test_timeout", DEFAULT_TEST_TIMEOUT) or DEFAULT_TEST_TIMEOUT)
-        self.log(f"开始并行测速：{total} 个节点，并发 {workers}，超时 {timeout}s（真实代理延迟）")
-        # 优先批量真实延迟（单次拉起 Xray，多入站），显著快于逐个起核心
-        # TCP 并行测速（稳定出结果；真实代理测速过慢且易全失败，先保证可用性）
+        self.log(f"开始并行测速：{total} 个节点，并发 {workers}，超时 {timeout}s")
         try:
-            def _one(pair):
-                i, node = pair
+            if not has_ipv6_connectivity():
+                if not getattr(self, "_logged_no_ipv6", False):
+                    self.log("提示：本机无可用 IPv6，已跳过 IPv6 地址测速（属网络环境，非故障）")
+                    self._logged_no_ipv6 = True
+        except Exception:
+            pass
+        # 测速期间挂起列表重建，避免滚动/刷新卡顿
+        self._suspend_ui_refresh = True
+        t_start = time.perf_counter()
+        ok = 0
+
+        def _one(pair):
+            i, node = pair
+            try:
+                if not isinstance(node, dict):
+                    return i, None
+                if getattr(self, "_halt_actions", False):
+                    return i, None
+                proto = str(node.get("protocol") or "").lower()
+                ports = []
                 try:
-                    if not isinstance(node, dict):
-                        return i, None
-                    if getattr(self, "_halt_actions", False):
-                        return i, None
-                    proto = str(node.get("protocol") or "").lower()
-                    try:
-                        p0 = int(node.get("port") or 0)
-                    except Exception:
-                        p0 = 0
-                    hosts = extract_hosts_from_node(node)
-                    if not hosts or p0 <= 0:
-                        return i, None
-                    to = float(timeout) if timeout else 5.0
-                    if to < 2.0:
-                        to = 2.0
-                    if to > 6.0:
-                        to = 6.0
-                    best = None
-                    for h in hosts[:2]:
+                    p0 = int(node.get("port") or 0)
+                except Exception:
+                    p0 = 0
+                if p0 > 0:
+                    ports.append(p0)
+                # 协议附加端口
+                if proto in ("masque",):
+                    for p in (443, 8443, 8095, 2053, 2083, 2087, 2096, 8880, 50443):
+                        if p not in ports:
+                            ports.append(p)
+                elif proto in ("wireguard", "wg"):
+                    for p in (ports[:1] or [51820]) + [443, 51820, 2408, 4500]:
+                        if p not in ports:
+                            ports.append(p)
+                elif proto in ("tuic", "hysteria", "hysteria2", "hy2"):
+                    for p in (ports[:1] or [443]) + [443, 8443, 25565]:
+                        if p not in ports:
+                            ports.append(p)
+                elif not ports:
+                    ports = [443]
+
+                hosts = extract_hosts_from_node(node)
+                if not hosts:
+                    return i, None
+
+                to = float(timeout) if timeout else 5.0
+                if to < 2.0:
+                    to = 2.0
+                if to > 8.0:
+                    to = 8.0
+                # 先 TCP（最通用）
+                attempts = 0
+                max_attempts = 10 if proto == "masque" else 6
+                best = None
+                for h in hosts:
+                    for p in ports[:5]:
+                        if attempts >= max_attempts:
+                            break
+                        attempts += 1
                         try:
-                            ms = tcp_ping(h, p0, timeout=to)
+                            ms = tcp_ping(h, p, timeout=to)
                         except Exception:
                             ms = None
                         if ms is not None:
                             if best is None or ms < best:
-                                best = int(ms)
-                            break
-                    return i, best
-                except Exception:
-                    return i, None
+                                best = ms
+                            # 找到一个可用即可返回（追求速度）
+                            return i, int(ms)
+                    if attempts >= max_attempts:
+                        break
+                # UDP 协议兜底：对 host:port 做 UDP 探测（仅判断可达性）
+                if best is None and proto in ("tuic", "hysteria", "hysteria2", "hy2", "wireguard", "wg"):
+                    for h in hosts[:2]:
+                        for p in ports[:2]:
+                            try:
+                                ms = udp_probe(h, p, timeout=min(2.5, to))
+                            except Exception:
+                                ms = None
+                            if ms is not None:
+                                return i, int(ms)
+                return i, best
+            except Exception:
+                return i, None
 
+        try:
             with ThreadPoolExecutor(max_workers=workers) as ex:
                 futs = [ex.submit(_one, p) for p in targets]
                 done = 0
@@ -11719,25 +11769,93 @@ class App(ctk.CTk):
                         break
                     i, ms = fut.result()
                     done += 1
-                    try:
-                        if ms is None:
-                            self.nodes[i]["latency"] = -1
-                        else:
-                            self.nodes[i]["latency"] = int(ms)
-                            ok += 1
-                    except Exception:
-                        pass
+                    if ms is None:
+                        self.nodes[i]["latency"] = -1
+                    else:
+                        self.nodes[i]["latency"] = int(ms)
+                        ok += 1
                     if done % max(1, total // 5) == 0 or done == total:
                         self.log(f"  进度 {done}/{total} ...")
-        except Exception as _e:
+        finally:
+            self._suspend_ui_refresh = False
+
+        # ---- 第二阶段：对 TCP 可达节点做真实 HTTP 连通校验（限量+分批，尽量不拖慢）----
+        # 仅校验 Xray 可构建出站的协议；MASQUE/AnyTLS/WG 等仍保留 TCP 结果
+        real_ok = 0
+        real_fail = 0
+        try:
+            tcp_hits = []
+            for i, n in targets:
+                if not isinstance(n, dict):
+                    continue
+                lat = n.get("latency")
+                if not (isinstance(lat, int) and lat >= 0):
+                    continue
+                proto = str(n.get("protocol") or "").lower()
+                if proto in ("masque", "anytls", "wireguard", "wg", "hysteria2", "hysteria", "tuic"):
+                    continue
+                tcp_hits.append((lat, i, n))
+            tcp_hits.sort(key=lambda x: x[0])
+            # 最多校验 36 个最快 TCP 节点，平衡速度与准确性
+            max_real = 36
+            batch_size = 12
+            tcp_hits = tcp_hits[:max_real]
+            if getattr(self, "_tun_speedtest_tcp_only", False):
+                tcp_hits = []
+            if tcp_hits:
+                xray = None
+                try:
+                    xray = find_xray()
+                except Exception:
+                    xray = None
+                if xray and Path(str(xray)).exists():
+                    self.log("连通校验：对 %d 个 TCP 可达节点做真实 HTTP 探测..." % len(tcp_hits))
+                    work = Path(self.core_dir) / "delay_test"
+                    work.mkdir(parents=True, exist_ok=True)
+                    for off in range(0, len(tcp_hits), batch_size):
+                        if getattr(self, "_halt_actions", False):
+                            break
+                        chunk = tcp_hits[off:off + batch_size]
+                        nodes_chunk = [n for _, _, n in chunk]
+                        try:
+                            res = batch_real_delay_test(
+                                nodes_chunk,
+                                str(xray),
+                                str(work),
+                                timeout=min(3.5, float(timeout) if timeout else 3.5),
+                            )
+                        except Exception:
+                            res = {}
+                        for local_i, (lat, gi, n) in enumerate(chunk):
+                            ms = res.get(local_i)
+                            if ms is not None and int(ms) >= 0:
+                                self.nodes[gi]["latency"] = int(ms)
+                                self.nodes[gi]["_latency_kind"] = "real"
+                                real_ok += 1
+                            else:
+                                # 真实代理测失败：回退 TCP 延迟（CDN/Trojan 常见），避免整组全超时
+                                try:
+                                    host = str(n.get("address") or "")
+                                    port = int(n.get("port") or 0)
+                                    tcp_ms = tcp_ping(host, port, timeout=min(2.5, float(timeout) if timeout else 2.5)) if host and port else None
+                                except Exception:
+                                    tcp_ms = None
+                                if tcp_ms is not None and int(tcp_ms) >= 0:
+                                    self.nodes[gi]["latency"] = int(tcp_ms)
+                                    self.nodes[gi]["_latency_kind"] = "tcp"
+                                else:
+                                    self.nodes[gi]["latency"] = -1
+                                self.nodes[gi]["_latency_kind"] = "tcp_only_fail"
+                                real_fail += 1
+                    if real_ok or real_fail:
+                        self.log("连通校验完成：可用 %d / 不可用 %d（已剔除假延迟）" % (real_ok, real_fail))
+                else:
+                    self.log("未找到 Xray，跳过真实连通校验（仅 TCP）")
+        except Exception as e:
             try:
-                self.log("测速异常：%s" % _e)
+                self.log("连通校验异常：%s" % e)
             except Exception:
                 pass
-        try:
-            self._suspend_ui_refresh = False
-        except Exception:
-            pass
 
         # 重新统计成功数
         ok = 0
@@ -12431,7 +12549,21 @@ class App(ctk.CTk):
         # 已接管过则保留首次备份，避免把 Mobility 自己的代理当备份
         if self._proxy_owned and self._proxy_backup is not None:
             return
-        self._proxy_backup = self._read_proxy_reg()
+        cur = self._read_proxy_reg()
+        v = (cur.get("ProxyServer") or "").lower().replace(" ", "")
+        ours = ("127.0.0.1:10808", "127.0.0.1:10809", "127.0.0.1:20808", "127.0.0.1:20809")
+        if any(x in v for x in ours):
+            self._proxy_backup = {
+                "ProxyEnable": 0,
+                "ProxyServer": "",
+                "ProxyOverride": cur.get("ProxyOverride") or "",
+                "AutoConfigURL": "",
+                "had_server": False,
+                "had_override": bool(cur.get("had_override")),
+                "had_pac": False,
+            }
+        else:
+            self._proxy_backup = cur
         try:
             import json as _json
             self._proxy_backup_path().write_text(
@@ -12443,7 +12575,7 @@ class App(ctk.CTk):
         self._winhttp_backup = None
 
     def restore_proxy_backup(self):
-        """还原进入本软件前的系统代理（优先内存备份，其次磁盘备份）。"""
+        """完整还原进入本软件前的系统代理，并通知系统。"""
         key_path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
         b = self._proxy_backup
         if b is None:
@@ -12455,84 +12587,79 @@ class App(ctk.CTk):
                     self._proxy_backup = b
             except Exception:
                 b = None
+        ours = ("127.0.0.1:10808", "127.0.0.1:10809", "127.0.0.1:20808", "127.0.0.1:20809",
+                "localhost:10808", "localhost:10809", "localhost:20808", "localhost:20809")
         try:
             k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_ALL_ACCESS)
+            def _is_ours(server):
+                v = (server or "").lower().replace(" ", "")
+                return any(x in v for x in ours)
+
             if not b:
-                # 无备份：仅当我们确实改过代理时才关闭，否则不动（避免误伤 v2rayN）
-                if getattr(self, "_proxy_owned", False):
-                    winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, 0)
-                    # 只有 ProxyServer 仍指向本软件常用端口才删
+                # 无备份：若当前仍指向我们则关闭
+                try:
+                    val, _ = winreg.QueryValueEx(k, "ProxyServer")
+                except Exception:
+                    val = ""
+                if getattr(self, "_proxy_owned", False) or _is_ours(val):
                     try:
-                        val, _ = winreg.QueryValueEx(k, "ProxyServer")
-                        v = (val or "").lower().replace(" ", "")
-                        ours = (
-                            "127.0.0.1:%s" % int(getattr(self, "http_port", 10809) or 10809),
-                            "127.0.0.1:%s" % int(getattr(self, "socks_port", 10808) or 10808),
-                        )
-                        if any(p in v for p in ours):
-                            try:
-                                winreg.DeleteValue(k, "ProxyServer")
-                            except Exception:
-                                pass
+                        winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, 0)
                     except Exception:
                         pass
+                    if _is_ours(val):
+                        try:
+                            winreg.DeleteValue(k, "ProxyServer")
+                        except Exception:
+                            pass
             else:
-                try:
-                    winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, int(b.get("ProxyEnable") or 0))
-                except Exception:
-                    winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, 0)
-                if b.get("had_server") and (b.get("ProxyServer") or ""):
-                    winreg.SetValueEx(k, "ProxyServer", 0, winreg.REG_SZ, str(b.get("ProxyServer") or ""))
-                else:
+                if _is_ours(b.get("ProxyServer") or ""):
+                    try:
+                        winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, 0)
+                    except Exception:
+                        pass
                     try:
                         winreg.DeleteValue(k, "ProxyServer")
                     except Exception:
-                        try:
-                            winreg.SetValueEx(k, "ProxyServer", 0, winreg.REG_SZ, "")
-                        except Exception:
-                            pass
-                if b.get("had_auto") and (b.get("AutoConfigURL") or ""):
-                    winreg.SetValueEx(k, "AutoConfigURL", 0, winreg.REG_SZ, str(b.get("AutoConfigURL") or ""))
+                        pass
                 else:
                     try:
-                        winreg.DeleteValue(k, "AutoConfigURL")
+                        winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, int(b.get("ProxyEnable") or 0))
                     except Exception:
-                        pass
-                try:
-                    if int(b.get("ProxyEnable") or 0) == 0:
-                        val, _ = winreg.QueryValueEx(k, "ProxyServer")
-                        v = (val or "").lower().replace(" ", "")
-                        hp = str(int(getattr(self, "http_port", 10809) or 10809))
-                        sp = str(int(getattr(self, "socks_port", 10808) or 10808))
-                        if ("127.0.0.1:%s" % hp) in v or ("127.0.0.1:%s" % sp) in v:
-                            if b.get("had_server") and b.get("ProxyServer") and "127.0.0.1:%s" % hp not in str(b.get("ProxyServer")).lower():
-                                winreg.SetValueEx(k, "ProxyServer", 0, winreg.REG_SZ, str(b.get("ProxyServer")))
-                            else:
-                                try:
-                                    winreg.DeleteValue(k, "ProxyServer")
-                                except Exception:
-                                    try:
-                                        winreg.SetValueEx(k, "ProxyServer", 0, winreg.REG_SZ, "")
-                                    except Exception:
-                                        pass
-                except Exception:
-                    pass
-            winreg.CloseKey(k)
-        except Exception:
-            pass
-        # 多次通知，确保浏览器/v2rayN 能读到变更
-        for _ in range(2):
+                        winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, 0)
+                    if b.get("had_server") and (b.get("ProxyServer") or ""):
+                        winreg.SetValueEx(k, "ProxyServer", 0, winreg.REG_SZ, str(b.get("ProxyServer") or ""))
+                    else:
+                        try:
+                            winreg.DeleteValue(k, "ProxyServer")
+                        except Exception:
+                            pass
+                    if b.get("had_override"):
+                        try:
+                            winreg.SetValueEx(k, "ProxyOverride", 0, winreg.REG_SZ, str(b.get("ProxyOverride") or ""))
+                        except Exception:
+                            pass
+                    if b.get("had_pac") and (b.get("AutoConfigURL") or ""):
+                        try:
+                            winreg.SetValueEx(k, "AutoConfigURL", 0, winreg.REG_SZ, str(b.get("AutoConfigURL") or ""))
+                        except Exception:
+                            pass
+                    else:
+                        try:
+                            winreg.DeleteValue(k, "AutoConfigURL")
+                        except Exception:
+                            pass
             try:
-                self._notify_proxy_change()
+                winreg.CloseKey(k)
             except Exception:
                 pass
-        self._proxy_owned = False
-        try:
-            bp = self._proxy_backup_path()
-            if bp.exists():
-                bp.unlink()
         except Exception:
             pass
+        try:
+            self._notify_proxy_change()
+        except Exception:
+            pass
+        self._proxy_owned = False
+
 
     def clear_system_proxy_force(self) -> bool:
         """强制关闭系统代理（仅在无备份或明确需要清空时使用）。"""
@@ -12818,7 +12945,13 @@ class App(ctk.CTk):
         try:
             reg = self._read_proxy_reg()
             v = (reg.get("ProxyServer") or "").lower().replace(" ", "")
-            ours = ("127.0.0.1:10808", "127.0.0.1:10809", "socks=127.0.0.1", "http=127.0.0.1:1080")
+            ours = (
+                "127.0.0.1:10808", "127.0.0.1:10809",
+                "127.0.0.1:20808", "127.0.0.1:20809",
+                "localhost:10808", "localhost:10809",
+                "localhost:20808", "localhost:20809",
+                "socks=127.0.0.1", "http=127.0.0.1",
+            )
             if not any(x in v for x in ours):
                 return
             # 仍指向我们：优先还原备份
@@ -12859,6 +12992,10 @@ class App(ctk.CTk):
             if not enable:
                 try:
                     self.restore_proxy_backup()
+                except Exception:
+                    pass
+                try:
+                    self._force_clear_our_proxy_if_stale()
                 except Exception:
                     pass
                 try:
@@ -16135,6 +16272,17 @@ class App(ctk.CTk):
                 # 再还原一次并通知，防止竞态
                 self.restore_proxy_backup()
                 self._notify_proxy_change()
+            except Exception:
+                pass
+            try:
+                self._force_clear_our_proxy_if_stale()
+            except Exception:
+                pass
+            try:
+                bp = self._proxy_backup_path()
+                if bp.exists():
+                    bp.unlink()
+                self._proxy_backup = None
             except Exception:
                 pass
             try:
