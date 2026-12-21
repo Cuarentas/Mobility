@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.97"
+APP_VERSION = "0.29.98"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2362,25 +2362,30 @@ class App(ctk.CTk):
         left_col = ctk.CTkFrame(bar_inner, fg_color="transparent")
         left_col.pack(side="left", fill="x", expand=True)
 
-        row1 = ctk.CTkFrame(left_col, fg_color="transparent")
-        row1.pack(fill="x", pady=(0, 6))
-        # 订阅下拉后台维护
-        # 搜索右缘对齐「规则模式」；URL 右缘对齐「13」；两栏同高同色同字
-        self.sub_select = ctk.CTkComboBox(
-            row1, width=120, height=32, values=["（无订阅）"], state="readonly",
-            command=self.on_sub_select
-        )
-        self.sub_select.set("（无订阅）")
         _field_fg = ("#F1F5F9", "#1E293B")
         _field_bd = ("#CBD5E1", "#334155")
         _field_font = ("Microsoft YaHei UI", 12)
-        # 节点搜索 ≈ 并发+模式 整段宽度
+
+        # 订阅下拉仅后台维护
+        self.sub_select = ctk.CTkComboBox(
+            left_col, width=120, height=32, values=["（无订阅）"], state="readonly",
+            command=self.on_sub_select
+        )
+        self.sub_select.set("（无订阅）")
+
+        # 网格：col0=搜索/并发+模式 同宽；col1=URL/主题…13 同宽
+        self._top_grid = ctk.CTkFrame(left_col, fg_color="transparent")
+        self._top_grid.pack(fill="x", pady=(0, 0))
+        self._top_grid.grid_columnconfigure(0, weight=0)
+        self._top_grid.grid_columnconfigure(1, weight=0)
+
+        # --- 搜索（row0 col0）---
         self.search_box = ctk.CTkFrame(
-            row1, width=285, height=32, corner_radius=6,
+            self._top_grid, height=32, corner_radius=6,
             fg_color=_field_fg, border_width=1, border_color=_field_bd,
         )
-        self.search_box.pack(side="left", padx=(0, 8))
-        self.search_box.pack_propagate(False)
+        self.search_box.grid(row=0, column=0, sticky="ew", padx=(0, 8), pady=(0, 6))
+        self.search_box.grid_propagate(False)
         self.filter_entry = ctk.CTkEntry(
             self.search_box, height=28, border_width=0,
             fg_color="transparent", placeholder_text="节点搜索",
@@ -2392,13 +2397,14 @@ class App(ctk.CTk):
             self.filter_entry.bind("<Escape>", lambda e: self.clear_node_filter())
         except Exception:
             pass
-        # 订阅 URL：右缘对齐「13」下拉右缘
+
+        # --- URL（row0 col1）---
         self.url_box = ctk.CTkFrame(
-            row1, width=395, height=32, corner_radius=6,
+            self._top_grid, height=32, corner_radius=6,
             fg_color=_field_fg, border_width=1, border_color=_field_bd,
         )
-        self.url_box.pack(side="left", padx=(0, 6))
-        self.url_box.pack_propagate(False)
+        self.url_box.grid(row=0, column=1, sticky="ew", padx=(0, 0), pady=(0, 6))
+        self.url_box.grid_propagate(False)
         self.entry = ctk.CTkEntry(
             self.url_box, height=28, border_width=0,
             fg_color="transparent", placeholder_text="订阅 URL 或节点链接",
@@ -2413,58 +2419,62 @@ class App(ctk.CTk):
         )
         self.clear_url_btn.pack(side="right", padx=(0, 4), pady=2)
 
-        row2 = ctk.CTkFrame(left_col, fg_color="transparent")
-        row2.pack(fill="x")
-        ctk.CTkLabel(row2, text="并发", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(4, 2))
+        # --- 并发+模式（row1 col0）---
+        self._row2a = ctk.CTkFrame(self._top_grid, fg_color="transparent")
+        self._row2a.grid(row=1, column=0, sticky="w", padx=(0, 8))
+        ctk.CTkLabel(self._row2a, text="并发", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(4, 2))
         self.workers_combo = ctk.CTkComboBox(
-            row2, width=72, height=30, values=TEST_WORKERS_OPTIONS, state="readonly"
+            self._row2a, width=72, height=30, values=TEST_WORKERS_OPTIONS, state="readonly"
         )
         self.workers_combo.set(str(TEST_WORKERS_DEFAULT))
         self.workers_combo.pack(side="left", padx=2)
-        ctk.CTkLabel(row2, text="模式", font=("Microsoft YaHei UI", 13)).pack(side="left", padx=(10, 2))
+        ctk.CTkLabel(self._row2a, text="模式", font=("Microsoft YaHei UI", 13)).pack(side="left", padx=(10, 2))
         self.mode_combo = ctk.CTkComboBox(
-            row2, width=120, height=30, values=PROXY_MODES, state="readonly",
+            self._row2a, width=120, height=30, values=PROXY_MODES, state="readonly",
             command=self.on_mode_change, font=("Microsoft YaHei UI", 13),
         )
         self.mode_combo.set(PROXY_MODE_DEFAULT)
         self.mode_combo.pack(side="left", padx=(2, 4))
 
-        ctk.CTkLabel(row2, text="主题", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(14, 2))
+        # --- 主题…字体13（row1 col1）---
+        self._row2b = ctk.CTkFrame(self._top_grid, fg_color="transparent")
+        self._row2b.grid(row=1, column=1, sticky="w")
+        ctk.CTkLabel(self._row2b, text="主题", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(0, 2))
         self.theme_combo = ctk.CTkComboBox(
-            row2, width=92, height=30, values=THEME_OPTIONS, state="readonly",
+            self._row2b, width=92, height=30, values=THEME_OPTIONS, state="readonly",
             command=self.on_theme_change, font=("Microsoft YaHei UI", 12),
         )
         self.theme_combo.set("跟随系统")
         self.theme_combo.pack(side="left", padx=2)
 
-        ctk.CTkLabel(row2, text="DNS", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(8, 2))
+        ctk.CTkLabel(self._row2b, text="DNS", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(8, 2))
         self.dns_combo = ctk.CTkComboBox(
-            row2, width=92, height=30, values=DNS_OPTIONS, state="readonly",
+            self._row2b, width=92, height=30, values=DNS_OPTIONS, state="readonly",
             command=self.on_dns_change, font=("Microsoft YaHei UI", 12),
         )
         self.dns_combo.set("系统默认")
         self.dns_combo.pack(side="left", padx=2)
 
-        ctk.CTkLabel(row2, text="日志", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(8, 2))
+        ctk.CTkLabel(self._row2b, text="日志", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(8, 2))
         self.loglevel_combo = ctk.CTkComboBox(
-            row2, width=68, height=30, values=LOG_LEVELS, state="readonly",
+            self._row2b, width=68, height=30, values=LOG_LEVELS, state="readonly",
             command=self.on_loglevel_change, font=("Microsoft YaHei UI", 12),
         )
         self.loglevel_combo.set("警告")
         self.loglevel_combo.pack(side="left", padx=2)
 
-        ctk.CTkLabel(row2, text="字体", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(8, 2))
+        ctk.CTkLabel(self._row2b, text="字体", font=("Microsoft YaHei UI", 12)).pack(side="left", padx=(8, 2))
         self.font_combo = ctk.CTkComboBox(
-            row2, width=54, height=30, values=FONT_SIZE_OPTIONS, state="readonly",
+            self._row2b, width=54, height=30, values=FONT_SIZE_OPTIONS, state="readonly",
             command=self.on_font_size_change, font=("Microsoft YaHei UI", 12),
         )
         self.font_combo.set(str(getattr(self, "font_size", 13)))
         self.font_combo.pack(side="left", padx=2)
 
         try:
-            self.after(100, self._align_search_url_fields)
-            self.after(350, self._align_search_url_fields)
-            self.after(800, self._align_search_url_fields)
+            self.after(120, self._align_search_url_fields)
+            self.after(400, self._align_search_url_fields)
+            self.after(900, self._align_search_url_fields)
         except Exception:
             pass
 
@@ -9361,51 +9371,37 @@ class App(ctk.CTk):
 
 
     def _align_search_url_fields(self):
-        """搜索右缘对齐「规则模式」；URL 右缘对齐「13」。"""
+        """搜索宽度=并发+模式列宽；URL宽度=主题…13列宽。失败则重试，不回退固定值。"""
         try:
             self.update_idletasks()
             sb = getattr(self, "search_box", None)
             ub = getattr(self, "url_box", None)
-            mc = getattr(self, "mode_combo", None)
-            fc = getattr(self, "font_combo", None)
-            if not sb or not ub or not mc or not fc:
+            a = getattr(self, "_row2a", None)
+            b = getattr(self, "_row2b", None)
+            if not sb or not ub or not a or not b:
                 return
-            # 用父容器相对坐标，避免 rootx 在未映射时为 0
-            def _right(w):
+            wa = int(a.winfo_width() or 0)
+            wb = int(b.winfo_width() or 0)
+            # 未完成布局时宽为 1/0，稍后重试，绝不使用假的固定回退宽度
+            if wa < 80 or wb < 80:
                 try:
-                    return int(w.winfo_x() + max(w.winfo_width(), 1))
+                    self.after(200, self._align_search_url_fields)
                 except Exception:
-                    return 0
-            def _left(w):
-                try:
-                    return int(w.winfo_x())
-                except Exception:
-                    return 0
-            s_left = _left(sb)
-            m_right = _right(mc)
-            # 规则模式在 row2，搜索在 row1，同一 left_col 下 x 可比
-            w1 = m_right - s_left if m_right > s_left else 0
-            if w1 < 200:
-                # 回退：并发(72)+间隙+模式(120)+标签约 285
-                w1 = 285
-            sb.configure(width=int(w1))
+                    pass
+                return
+            sb.configure(width=wa)
+            ub.configure(width=wb)
             try:
-                sb.pack_propagate(False)
-            except Exception:
-                pass
-            self.update_idletasks()
-            u_left = _left(ub)
-            f_right = _right(fc)
-            w2 = f_right - u_left if f_right > u_left else 0
-            if w2 < 240:
-                w2 = 400
-            ub.configure(width=int(w2))
-            try:
-                ub.pack_propagate(False)
+                sb.grid_propagate(False)
+                ub.grid_propagate(False)
             except Exception:
                 pass
         except Exception:
-            pass
+            try:
+                self.after(300, self._align_search_url_fields)
+            except Exception:
+                pass
+
 
     def apply_node_filter(self):
         try:
