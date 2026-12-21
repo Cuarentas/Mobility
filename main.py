@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.4"
+APP_VERSION = "0.30.5"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2497,7 +2497,7 @@ class App(ctk.CTk):
             self.filter_var = None
         self.filter_entry = ctk.CTkEntry(
             self.search_box, height=28, border_width=0,
-            fg_color="transparent", placeholder_text="节点搜索",
+            fg_color="transparent", placeholder_text="搜索节点",
             font=_field_font,
             textvariable=self.filter_var if getattr(self, "filter_var", None) is not None else None,
         )
@@ -8500,6 +8500,8 @@ class App(ctk.CTk):
 
     def _tree_paste_nodes(self, event=None):
         try:
+            if getattr(self, "is_testing", False):
+                return "break"
             # 若焦点在输入框则不拦截
             try:
                 w = self.focus_get()
@@ -11678,6 +11680,13 @@ class App(ctk.CTk):
         self.log(f"开始并行测速：{total} 个节点，并发 {workers}，超时 {timeout}s（真实代理延迟）")
         # 优先批量真实延迟（单次拉起 Xray，多入站），显著快于逐个起核心
         batch_done = {}
+        # 初始化全部为超时，避免界面空白
+        for i, n in targets:
+            try:
+                if isinstance(n, dict):
+                    n["latency"] = -1
+            except Exception:
+                pass
         try:
             xp = None
             try:
@@ -11686,189 +11695,103 @@ class App(ctk.CTk):
                 xp = getattr(self, "xray_path", None)
             try:
                 if not xp or not Path(str(xp)).exists():
-                    self.log("测速：未找到 Xray 核心，无法做真实延迟")
+                    self.log("测速：未找到 Xray 核心")
                     xp = None
             except Exception:
-                pass
-            xray_targets = []
-            for i, n in targets:
-                pr = str((n or {}).get("protocol") or "").lower()
-                if pr in ("wireguard", "wg", "anytls", "masque", "tuic", "hysteria", "hysteria2", "hy2"):
-                    continue
-                xray_targets.append((i, n))
-            # 分批，避免一次配置过大
-            chunk = 24
-            for off in range(0, len(xray_targets), chunk):
-                if getattr(self, "_halt_actions", False):
-                    break
-                part = xray_targets[off:off + chunk]
-                nodes_part = [n for _, n in part]
-                try:
-                    res = batch_real_delay_test(nodes_part, str(xp), self.core_dir, timeout=timeout)
-                except Exception:
-                    res = {}
-                for local_i, global_i in enumerate([gi for gi, _ in part]):
-                    ms = res.get(local_i)
-                    if ms is not None:
-                        batch_done[global_i] = int(ms)
-            if batch_done:
-                self.log("批量真实测速完成：%d/%d" % (len(batch_done), total))
-        except Exception as _be:
-            try:
-                self.log("批量测速跳过：%s" % _be)
-            except Exception:
-                pass
-
-        try:
-            if not has_ipv6_connectivity():
-                if not getattr(self, "_logged_no_ipv6", False):
-                    self.log("提示：本机无可用 IPv6，已跳过 IPv6 地址测速（属网络环境，非故障）")
-                    self._logged_no_ipv6 = True
-        except Exception:
-            pass
-        # 测速期间挂起列表重建，避免滚动/刷新卡顿
-        self._suspend_ui_refresh = True
-        t_start = time.perf_counter()
-        ok = 0
-
-        def _one(pair):
-            i, node = pair
-            try:
-                if i in batch_done:
-                    return i, batch_done[i]
-                if not isinstance(node, dict):
-                    return i, None
-                if getattr(self, "_halt_actions", False):
-                    return i, None
-                proto = str(node.get("protocol") or "").lower()
-                to = float(timeout) if timeout else 5.0
-                if to < 2.0:
-                    to = 2.0
-                if to > 8.0:
-                    to = 8.0
-                # 仅真实代理延迟（）。TCP 端口通 ≠ 节点可用。
                 xp = None
+            if xp:
+                # 仅批量真实延迟（不再逐节点反复拉起核心，避免卡 20s+）
+                xray_targets = []
+                for i, n in targets:
+                    pr = str((n or {}).get("protocol") or "").lower()
+                    # 这些协议 Xray 出站不完整，先记超时
+                    if pr in ("wireguard", "wg", "anytls", "masque", "tuic", "hysteria", "hysteria2", "hy2"):
+                        continue
+                    xray_targets.append((i, n))
+                chunk = 20
+                work = Path(self.core_dir) / "delay_test"
                 try:
-                    xp = find_xray()
+                    work.mkdir(parents=True, exist_ok=True)
                 except Exception:
-                    xp = None
-                if not xp:
-                    try:
-                        xp = getattr(self, "xray_path", None) or (self.core_dir / "xray.exe")
-                    except Exception:
-                        xp = None
-                # WG / anytls / hy2 / masque / tuic 等 Xray 无法出站时不写假延迟
-                if proto in ("wireguard", "wg", "anytls", "masque", "tuic", "hysteria", "hysteria2", "hy2"):
-                    # 尝试用 Mihomo 不在此简化路径；记超时，避免 TCP 假阳性
-                    return i, None
-                if xp and Path(str(xp)).exists():
-                    try:
-                        ms = real_http_delay_one(node, str(xp), self.core_dir, timeout=to)
-                        if ms is not None:
-                            return i, int(ms)
-                    except Exception:
-                        pass
-                # 不再用纯 TCP 冒充延迟
-                return i, None
-            except Exception:
-                return i, None
-
-        try:
-            with ThreadPoolExecutor(max_workers=workers) as ex:
-                futs = [ex.submit(_one, p) for p in targets]
-                done = 0
-                for fut in as_completed(futs):
+                    work = Path(self.core_dir)
+                done_n = 0
+                for off in range(0, len(xray_targets), chunk):
                     if getattr(self, "_halt_actions", False):
                         break
-                    i, ms = fut.result()
-                    done += 1
-                    if ms is None:
-                        self.nodes[i]["latency"] = -1
-                    else:
-                        self.nodes[i]["latency"] = int(ms)
-                        ok += 1
-                    if done % max(1, total // 5) == 0 or done == total:
-                        self.log(f"  进度 {done}/{total} ...")
-        finally:
-            self._suspend_ui_refresh = False
-
-        # ---- 第二阶段：对 TCP 可达节点做真实 HTTP 连通校验（限量+分批，尽量不拖慢）----
-        # 仅校验 Xray 可构建出站的协议；MASQUE/AnyTLS/WG 等仍保留 TCP 结果
-        real_ok = 0
-        real_fail = 0
-        try:
-            tcp_hits = []
-            for i, n in targets:
-                if not isinstance(n, dict):
-                    continue
-                lat = n.get("latency")
-                if not (isinstance(lat, int) and lat >= 0):
-                    continue
-                proto = str(n.get("protocol") or "").lower()
-                if proto in ("masque", "anytls", "wireguard", "wg", "hysteria2", "hysteria", "tuic"):
-                    continue
-                tcp_hits.append((lat, i, n))
-            tcp_hits.sort(key=lambda x: x[0])
-            # 最多校验 36 个最快 TCP 节点，平衡速度与准确性
-            max_real = 36
-            batch_size = 12
-            tcp_hits = tcp_hits[:max_real]
-            if getattr(self, "_tun_speedtest_tcp_only", False):
-                tcp_hits = []
-            if tcp_hits:
-                xray = None
+                    part = xray_targets[off:off + chunk]
+                    nodes_part = [n for _, n in part]
+                    try:
+                        res = batch_real_delay_test(
+                            nodes_part, str(xp), str(work),
+                            timeout=min(4.0, float(timeout) if timeout else 4.0),
+                        )
+                    except Exception as _be:
+                        res = {}
+                        try:
+                            self.log("批次测速异常：%s" % _be)
+                        except Exception:
+                            pass
+                    for local_i, (gi, _) in enumerate(part):
+                        ms = res.get(local_i)
+                        if ms is not None:
+                            try:
+                                self.nodes[gi]["latency"] = int(ms)
+                                batch_done[gi] = int(ms)
+                            except Exception:
+                                pass
+                        else:
+                            try:
+                                self.nodes[gi]["latency"] = -1
+                            except Exception:
+                                pass
+                    done_n = min(len(xray_targets), off + len(part))
+                    if done_n % max(1, min(40, len(xray_targets))) == 0 or done_n == len(xray_targets):
+                        try:
+                            self.log("  进度 %d/%d ..." % (done_n, len(xray_targets)))
+                        except Exception:
+                            pass
                 try:
-                    xray = find_xray()
+                    self.log("批量真实测速完成：%d/%d" % (len(batch_done), total))
                 except Exception:
-                    xray = None
-                if xray and Path(str(xray)).exists():
-                    self.log("连通校验：对 %d 个 TCP 可达节点做真实 HTTP 探测..." % len(tcp_hits))
-                    work = Path(self.core_dir) / "delay_test"
-                    work.mkdir(parents=True, exist_ok=True)
-                    for off in range(0, len(tcp_hits), batch_size):
+                    pass
+            else:
+                # 无 Xray：回退 TCP（仅作参考）
+                self.log("回退 TCP 测速（结果仅供参考）")
+                def _one_tcp(pair):
+                    i, node = pair
+                    try:
+                        hosts = extract_hosts_from_node(node)
+                        p0 = int(node.get("port") or 0)
+                        if not hosts or p0 <= 0:
+                            return i, None
+                        ms = tcp_ping(hosts[0], p0, timeout=min(3.0, float(timeout) or 3.0))
+                        return i, ms
+                    except Exception:
+                        return i, None
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    futs = [ex.submit(_one_tcp, p) for p in targets]
+                    done = 0
+                    for fut in as_completed(futs):
                         if getattr(self, "_halt_actions", False):
                             break
-                        chunk = tcp_hits[off:off + batch_size]
-                        nodes_chunk = [n for _, _, n in chunk]
-                        try:
-                            res = batch_real_delay_test(
-                                nodes_chunk,
-                                str(xray),
-                                str(work),
-                                timeout=min(3.5, float(timeout) if timeout else 3.5),
-                            )
-                        except Exception:
-                            res = {}
-                        for local_i, (lat, gi, n) in enumerate(chunk):
-                            ms = res.get(local_i)
-                            if ms is not None and int(ms) >= 0:
-                                self.nodes[gi]["latency"] = int(ms)
-                                self.nodes[gi]["_latency_kind"] = "real"
-                                real_ok += 1
-                            else:
-                                # 真实代理测失败：回退 TCP 延迟（CDN/Trojan 常见），避免整组全超时
-                                try:
-                                    host = str(n.get("address") or "")
-                                    port = int(n.get("port") or 0)
-                                    tcp_ms = tcp_ping(host, port, timeout=min(2.5, float(timeout) if timeout else 2.5)) if host and port else None
-                                except Exception:
-                                    tcp_ms = None
-                                if tcp_ms is not None and int(tcp_ms) >= 0:
-                                    self.nodes[gi]["latency"] = int(tcp_ms)
-                                    self.nodes[gi]["_latency_kind"] = "tcp"
-                                else:
-                                    self.nodes[gi]["latency"] = -1
-                                self.nodes[gi]["_latency_kind"] = "tcp_only_fail"
-                                real_fail += 1
-                    if real_ok or real_fail:
-                        self.log("连通校验完成：可用 %d / 不可用 %d（已剔除假延迟）" % (real_ok, real_fail))
-                else:
-                    self.log("未找到 Xray，跳过真实连通校验（仅 TCP）")
-        except Exception as e:
+                        i, ms = fut.result()
+                        done += 1
+                        if ms is None:
+                            self.nodes[i]["latency"] = -1
+                        else:
+                            self.nodes[i]["latency"] = int(ms)
+                            batch_done[i] = int(ms)
+                        if done % max(1, total // 5) == 0 or done == total:
+                            self.log(f"  进度 {done}/{total} ...")
+        except Exception as _e:
             try:
-                self.log("连通校验异常：%s" % e)
+                self.log("测速异常：%s" % _e)
             except Exception:
                 pass
+        try:
+            self._suspend_ui_refresh = False
+        except Exception:
+            pass
 
         # 重新统计成功数
         ok = 0
@@ -12990,6 +12913,10 @@ class App(ctk.CTk):
             if not enable:
                 try:
                     self.restore_proxy_backup()
+                except Exception:
+                    pass
+                try:
+                    self._notify_proxy_change()
                 except Exception:
                     pass
                 self._proxy_owned = False
@@ -16165,6 +16092,16 @@ class App(ctk.CTk):
                     pass
             try:
                 self._force_clear_our_proxy_if_stale()
+            except Exception:
+                pass
+            try:
+                self._notify_proxy_change()
+            except Exception:
+                pass
+            try:
+                # 再还原一次并通知，防止竞态
+                self.restore_proxy_backup()
+                self._notify_proxy_change()
             except Exception:
                 pass
             try:
