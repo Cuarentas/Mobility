@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.98"
+APP_VERSION = "0.29.99"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2472,9 +2472,8 @@ class App(ctk.CTk):
         self.font_combo.pack(side="left", padx=2)
 
         try:
-            self.after(120, self._align_search_url_fields)
-            self.after(400, self._align_search_url_fields)
-            self.after(900, self._align_search_url_fields)
+            # 仅启动后对齐一次，避免反复刷新拖慢启动
+            self.after(200, self._align_search_url_fields)
         except Exception:
             pass
 
@@ -9384,10 +9383,6 @@ class App(ctk.CTk):
             wb = int(b.winfo_width() or 0)
             # 未完成布局时宽为 1/0，稍后重试，绝不使用假的固定回退宽度
             if wa < 80 or wb < 80:
-                try:
-                    self.after(200, self._align_search_url_fields)
-                except Exception:
-                    pass
                 return
             sb.configure(width=wa)
             ub.configure(width=wb)
@@ -9397,10 +9392,7 @@ class App(ctk.CTk):
             except Exception:
                 pass
         except Exception:
-            try:
-                self.after(300, self._align_search_url_fields)
-            except Exception:
-                pass
+            pass
 
 
     def apply_node_filter(self):
