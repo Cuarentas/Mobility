@@ -282,7 +282,8 @@ jobs:
             Write-Host "hysteria.exe ready"
           }
 
-          Write-Host "======== core ready ========"
+          Write-Host "======== core ready (all via releases/latest) ========"
+          Get-ChildItem core -File | ForEach-Object { Write-Host ("  {0} {1}" -f $_.Name, $_.Length) }
 
       - name: Sync APP_VERSION with release tag
 
