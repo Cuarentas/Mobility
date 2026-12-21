@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.10"
+APP_VERSION = "0.30.11"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2491,11 +2491,11 @@ class App(ctk.CTk):
         )
         self.search_box.grid(row=0, column=0, sticky="ew", padx=(0, 8), pady=(0, 6))
         self.search_box.grid_propagate(False)
-        self.filter_var = None
+        self.filter_var = tk.StringVar(value="")
         self.filter_entry = ctk.CTkEntry(
             self.search_box, height=28, border_width=0,
             fg_color="transparent", placeholder_text="搜索节点",
-            font=_field_font,
+            font=_field_font, textvariable=self.filter_var,
         )
         self.filter_entry.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=2)
         self.clear_search_btn = ctk.CTkButton(
@@ -9119,7 +9119,7 @@ class App(ctk.CTk):
         return
 
     def _on_window_map(self, event=None):
-        """最小化还原：强制整窗重绘，修复 CTk 黑块。"""
+        """最小化还原：强制 CTk 重绘，消除黑屏。"""
         try:
             if event is not None and getattr(event, "widget", None) is not self:
                 return
@@ -9132,19 +9132,21 @@ class App(ctk.CTk):
         self._map_busy = True
         try:
             self._suspend_ui_refresh = False
+            self._restoring_window = True
         except Exception:
             pass
 
-        def _paint():
+        def _repaint(step=0):
             try:
                 try:
-                    self.attributes("-alpha", 1.0)
+                    self.attributes("-alpha", 0.99 if step == 0 else 1.0)
                 except Exception:
                     pass
                 try:
                     self.deiconify()
                     self.state("normal")
                     self.lift()
+                    self.focus_force()
                 except Exception:
                     pass
                 try:
@@ -9152,32 +9154,55 @@ class App(ctk.CTk):
                     self.update()
                 except Exception:
                     pass
-                # 逐级刷新子控件（CTk 黑屏常见修复）
+                if step >= 1:
+                    try:
+                        stack = list(self.winfo_children())
+                        while stack:
+                            w = stack.pop(0)
+                            try:
+                                if hasattr(w, "cget") and hasattr(w, "configure"):
+                                    try:
+                                        fc = w.cget("fg_color")
+                                        w.configure(fg_color=fc)
+                                    except Exception:
+                                        pass
+                                    try:
+                                        tc = w.cget("text_color")
+                                        w.configure(text_color=tc)
+                                    except Exception:
+                                        pass
+                            except Exception:
+                                pass
+                            try:
+                                stack.extend(w.winfo_children())
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
                 try:
-                    for w in self.winfo_children():
-                        try:
-                            w.update_idletasks()
-                        except Exception:
-                            pass
-                except Exception:
-                    pass
-                try:
-                    tree = getattr(self, "tree", None)
+                    tree = getattr(self, "node_tree", None) or getattr(self, "tree", None)
                     if tree is not None:
                         tree.update_idletasks()
                 except Exception:
                     pass
             finally:
-                try:
-                    self._map_busy = False
-                except Exception:
-                    pass
+                if step >= 2:
+                    try:
+                        self._restoring_window = False
+                        self._map_busy = False
+                    except Exception:
+                        pass
 
         try:
-            self.after(30, _paint)
-            self.after(120, _paint)
+            self.after(20, lambda: _repaint(0))
+            self.after(80, lambda: _repaint(1))
+            self.after(200, lambda: _repaint(2))
         except Exception:
-            self._map_busy = False
+            try:
+                self._restoring_window = False
+                self._map_busy = False
+            except Exception:
+                pass
 
 
     def _on_window_unmap(self, event=None):
@@ -9903,13 +9928,18 @@ class App(ctk.CTk):
 
 
     def _on_search_key(self, event=None):
+        # 仅同步关键字，不实时过滤（回车才搜索）
         try:
             if event is not None and getattr(event, "keysym", "") in ("Return", "KP_Enter", "Escape"):
                 return
-            fe = getattr(self, "filter_entry", None)
-            if fe is None:
-                return
-            txt = (fe.get() or "").strip()
+            txt = ""
+            fv = getattr(self, "filter_var", None)
+            if fv is not None:
+                txt = (fv.get() or "").strip()
+            if not txt:
+                fe = getattr(self, "filter_entry", None)
+                if fe is not None:
+                    txt = (fe.get() or "").strip()
             if txt in ("搜索节点", "节点搜索"):
                 txt = ""
             self.filter_text = txt
@@ -9917,13 +9947,21 @@ class App(ctk.CTk):
             pass
 
     def apply_node_filter(self):
+        """按搜索框关键字过滤节点列表（回车触发）。"""
         txt = ""
         try:
-            fe = getattr(self, "filter_entry", None)
-            if fe is not None:
-                txt = (fe.get() or "").strip()
+            fv = getattr(self, "filter_var", None)
+            if fv is not None:
+                txt = (fv.get() or "").strip()
         except Exception:
             txt = ""
+        if not txt:
+            try:
+                fe = getattr(self, "filter_entry", None)
+                if fe is not None:
+                    txt = (fe.get() or "").strip()
+            except Exception:
+                txt = ""
         if txt in ("搜索节点", "节点搜索"):
             txt = ""
         self.filter_text = txt
@@ -9931,18 +9969,35 @@ class App(ctk.CTk):
             self._last_refresh_ts = 0
             self._suspend_ui_refresh = False
             self._refreshing_list = False
+            self._restoring_window = False
         except Exception:
             pass
         try:
             self._refresh_node_list_impl(keep_selection=True, resort=False)
-        except Exception:
+        except Exception as ex:
+            try:
+                self.log("搜索刷新失败：%s" % ex)
+            except Exception:
+                pass
             try:
                 self.refresh_node_list(keep_selection=True, resort=False)
             except Exception:
                 pass
-
+        if txt:
+            try:
+                tree = getattr(self, "node_tree", None)
+                n = len(tree.get_children()) if tree is not None else 0
+                self.log("搜索「%s」→ %d 条" % (txt, n))
+            except Exception:
+                pass
 
     def clear_node_filter(self):
+        try:
+            fv = getattr(self, "filter_var", None)
+            if fv is not None:
+                fv.set("")
+        except Exception:
+            pass
         try:
             fe = getattr(self, "filter_entry", None)
             if fe is not None:
@@ -9957,10 +10012,10 @@ class App(ctk.CTk):
         except Exception:
             pass
         try:
-            self._refresh_node_list_impl(keep_selection=False, resort=False)
+            self._refresh_node_list_impl(keep_selection=True, resort=False)
         except Exception:
             try:
-                self.refresh_node_list(keep_selection=False, resort=False)
+                self.refresh_node_list(keep_selection=True, resort=False)
             except Exception:
                 pass
 
@@ -10275,11 +10330,14 @@ class App(ctk.CTk):
             for n in self.nodes:
                 if kw:
                     try:
-                        blob = "%s %s %s %s %s %s" % (
+                        blob = "%s %s %s %s %s %s %s %s %s" % (
                             n.get("name") or "",
                             n.get("_label") or "",
                             n.get("address") or "",
                             n.get("protocol") or "",
+                            n.get("network") or "",
+                            n.get("type") or "",
+                            n.get("remark") or n.get("note") or "",
                             n.get("_group") or n.get("group") or "",
                             n.get("port") or "",
                         )
@@ -10540,9 +10598,11 @@ class App(ctk.CTk):
                     for n in node_list:
                         if not isinstance(n, dict):
                             continue
-                        blob = "%s %s %s %s %s %s" % (
+                        blob = "%s %s %s %s %s %s %s %s %s" % (
                             n.get("name") or "", n.get("_label") or "",
                             n.get("address") or "", n.get("protocol") or "",
+                            n.get("network") or "", n.get("type") or "",
+                            n.get("remark") or n.get("note") or "",
                             n.get("_group") or n.get("group") or "", n.get("port") or "",
                         )
                         if kw in blob.lower():
@@ -12362,7 +12422,7 @@ class App(ctk.CTk):
             pass
 
     def _notify_proxy_change(self):
-        """通知系统代理设置已变更。"""
+        """通知系统代理设置已变更（WinINET + 广播，尽量让 v2rayN 立即生效）。"""
         try:
             INTERNET_OPTION_SETTINGS_CHANGED = 39
             INTERNET_OPTION_REFRESH = 37
@@ -12373,6 +12433,19 @@ class App(ctk.CTk):
             fn(0, INTERNET_OPTION_REFRESH, 0, 0)
         except Exception:
             pass
+        try:
+            HWND_BROADCAST = 0xFFFF
+            WM_SETTINGCHANGE = 0x001A
+            SMTO_ABORTIFHUNG = 0x0002
+            ctypes.windll.user32.SendMessageTimeoutW(
+                HWND_BROADCAST, WM_SETTINGCHANGE, 0, "Internet Settings",
+                SMTO_ABORTIFHUNG, 1000, ctypes.byref(ctypes.c_ulong())
+            )
+        except Exception:
+            try:
+                ctypes.windll.user32.SendMessageW(0xFFFF, 0x001A, 0, 0)
+            except Exception:
+                pass
 
     def _read_proxy_reg(self):
         """读取当前 WinINet 代理设置。"""
@@ -12445,7 +12518,7 @@ class App(ctk.CTk):
         self._winhttp_backup = None
 
     def restore_proxy_backup(self):
-        """完整还原进入本软件前的系统代理，并通知系统。"""
+        """完整还原进入本软件前的系统代理，并通知系统（尽量让 v2rayN 无需换节点）。"""
         key_path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
         b = self._proxy_backup
         if b is None:
@@ -12457,16 +12530,64 @@ class App(ctk.CTk):
                     self._proxy_backup = b
             except Exception:
                 b = None
-        ours = ("127.0.0.1:10808", "127.0.0.1:10809", "127.0.0.1:20808", "127.0.0.1:20809",
-                "localhost:10808", "localhost:10809", "localhost:20808", "localhost:20809")
+        ours = (
+            "127.0.0.1:10808", "127.0.0.1:10809", "127.0.0.1:20808", "127.0.0.1:20809",
+            "localhost:10808", "localhost:10809", "localhost:20808", "localhost:20809",
+        )
         try:
             k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_ALL_ACCESS)
+
             def _is_ours(server):
                 v = (server or "").lower().replace(" ", "")
                 return any(x in v for x in ours)
 
-            if not b:
-                # 无备份：若当前仍指向我们则关闭
+            if b and isinstance(b, dict):
+                try:
+                    enable = int(b.get("ProxyEnable") or 0)
+                except Exception:
+                    enable = 0
+                server = b.get("ProxyServer") or ""
+                if _is_ours(server):
+                    enable = 0
+                    server = ""
+                try:
+                    winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, 1 if enable else 0)
+                except Exception:
+                    pass
+                if server and enable:
+                    try:
+                        winreg.SetValueEx(k, "ProxyServer", 0, winreg.REG_SZ, str(server))
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        winreg.SetValueEx(k, "ProxyServer", 0, winreg.REG_SZ, "")
+                    except Exception:
+                        try:
+                            winreg.DeleteValue(k, "ProxyServer")
+                        except Exception:
+                            pass
+                try:
+                    ov = b.get("ProxyOverride")
+                    if ov is not None and b.get("had_override"):
+                        winreg.SetValueEx(k, "ProxyOverride", 0, winreg.REG_SZ, str(ov))
+                except Exception:
+                    pass
+                try:
+                    pac = b.get("AutoConfigURL") or ""
+                    if pac and b.get("had_pac"):
+                        winreg.SetValueEx(k, "AutoConfigURL", 0, winreg.REG_SZ, str(pac))
+                    else:
+                        try:
+                            winreg.SetValueEx(k, "AutoConfigURL", 0, winreg.REG_SZ, "")
+                        except Exception:
+                            try:
+                                winreg.DeleteValue(k, "AutoConfigURL")
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+            else:
                 try:
                     val, _ = winreg.QueryValueEx(k, "ProxyServer")
                 except Exception:
@@ -12478,46 +12599,12 @@ class App(ctk.CTk):
                         pass
                     if _is_ours(val):
                         try:
-                            winreg.DeleteValue(k, "ProxyServer")
+                            winreg.SetValueEx(k, "ProxyServer", 0, winreg.REG_SZ, "")
                         except Exception:
-                            pass
-            else:
-                if _is_ours(b.get("ProxyServer") or ""):
-                    try:
-                        winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, 0)
-                    except Exception:
-                        pass
-                    try:
-                        winreg.DeleteValue(k, "ProxyServer")
-                    except Exception:
-                        pass
-                else:
-                    try:
-                        winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, int(b.get("ProxyEnable") or 0))
-                    except Exception:
-                        winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, 0)
-                    if b.get("had_server") and (b.get("ProxyServer") or ""):
-                        winreg.SetValueEx(k, "ProxyServer", 0, winreg.REG_SZ, str(b.get("ProxyServer") or ""))
-                    else:
-                        try:
-                            winreg.DeleteValue(k, "ProxyServer")
-                        except Exception:
-                            pass
-                    if b.get("had_override"):
-                        try:
-                            winreg.SetValueEx(k, "ProxyOverride", 0, winreg.REG_SZ, str(b.get("ProxyOverride") or ""))
-                        except Exception:
-                            pass
-                    if b.get("had_pac") and (b.get("AutoConfigURL") or ""):
-                        try:
-                            winreg.SetValueEx(k, "AutoConfigURL", 0, winreg.REG_SZ, str(b.get("AutoConfigURL") or ""))
-                        except Exception:
-                            pass
-                    else:
-                        try:
-                            winreg.DeleteValue(k, "AutoConfigURL")
-                        except Exception:
-                            pass
+                            try:
+                                winreg.DeleteValue(k, "ProxyServer")
+                            except Exception:
+                                pass
             try:
                 winreg.CloseKey(k)
             except Exception:
@@ -12525,10 +12612,19 @@ class App(ctk.CTk):
         except Exception:
             pass
         try:
+            self._proxy_owned = False
+        except Exception:
+            pass
+        try:
             self._notify_proxy_change()
         except Exception:
             pass
-        self._proxy_owned = False
+        try:
+            import time as _t
+            _t.sleep(0.05)
+            self._notify_proxy_change()
+        except Exception:
+            pass
 
 
     def clear_system_proxy_force(self) -> bool:
