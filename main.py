@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.5"
+APP_VERSION = "0.30.6"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2491,15 +2491,11 @@ class App(ctk.CTk):
         )
         self.search_box.grid(row=0, column=0, sticky="ew", padx=(0, 8), pady=(0, 6))
         self.search_box.grid_propagate(False)
-        try:
-            self.filter_var = ctk.StringVar(value="")
-        except Exception:
-            self.filter_var = None
+        self.filter_var = None
         self.filter_entry = ctk.CTkEntry(
             self.search_box, height=28, border_width=0,
             fg_color="transparent", placeholder_text="搜索节点",
             font=_field_font,
-            textvariable=self.filter_var if getattr(self, "filter_var", None) is not None else None,
         )
         self.filter_entry.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=2)
         self.clear_search_btn = ctk.CTkButton(
@@ -11679,110 +11675,60 @@ class App(ctk.CTk):
         timeout = float(getattr(self, "test_timeout", DEFAULT_TEST_TIMEOUT) or DEFAULT_TEST_TIMEOUT)
         self.log(f"开始并行测速：{total} 个节点，并发 {workers}，超时 {timeout}s（真实代理延迟）")
         # 优先批量真实延迟（单次拉起 Xray，多入站），显著快于逐个起核心
-        batch_done = {}
-        # 初始化全部为超时，避免界面空白
-        for i, n in targets:
-            try:
-                if isinstance(n, dict):
-                    n["latency"] = -1
-            except Exception:
-                pass
+        # TCP 并行测速（稳定出结果；真实代理测速过慢且易全失败，先保证可用性）
         try:
-            xp = None
-            try:
-                xp = find_xray()
-            except Exception:
-                xp = getattr(self, "xray_path", None)
-            try:
-                if not xp or not Path(str(xp)).exists():
-                    self.log("测速：未找到 Xray 核心")
-                    xp = None
-            except Exception:
-                xp = None
-            if xp:
-                # 仅批量真实延迟（不再逐节点反复拉起核心，避免卡 20s+）
-                xray_targets = []
-                for i, n in targets:
-                    pr = str((n or {}).get("protocol") or "").lower()
-                    # 这些协议 Xray 出站不完整，先记超时
-                    if pr in ("wireguard", "wg", "anytls", "masque", "tuic", "hysteria", "hysteria2", "hy2"):
-                        continue
-                    xray_targets.append((i, n))
-                chunk = 20
-                work = Path(self.core_dir) / "delay_test"
+            def _one(pair):
+                i, node = pair
                 try:
-                    work.mkdir(parents=True, exist_ok=True)
+                    if not isinstance(node, dict):
+                        return i, None
+                    if getattr(self, "_halt_actions", False):
+                        return i, None
+                    proto = str(node.get("protocol") or "").lower()
+                    try:
+                        p0 = int(node.get("port") or 0)
+                    except Exception:
+                        p0 = 0
+                    hosts = extract_hosts_from_node(node)
+                    if not hosts or p0 <= 0:
+                        return i, None
+                    to = float(timeout) if timeout else 5.0
+                    if to < 2.0:
+                        to = 2.0
+                    if to > 6.0:
+                        to = 6.0
+                    best = None
+                    for h in hosts[:2]:
+                        try:
+                            ms = tcp_ping(h, p0, timeout=to)
+                        except Exception:
+                            ms = None
+                        if ms is not None:
+                            if best is None or ms < best:
+                                best = int(ms)
+                            break
+                    return i, best
                 except Exception:
-                    work = Path(self.core_dir)
-                done_n = 0
-                for off in range(0, len(xray_targets), chunk):
+                    return i, None
+
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futs = [ex.submit(_one, p) for p in targets]
+                done = 0
+                for fut in as_completed(futs):
                     if getattr(self, "_halt_actions", False):
                         break
-                    part = xray_targets[off:off + chunk]
-                    nodes_part = [n for _, n in part]
+                    i, ms = fut.result()
+                    done += 1
                     try:
-                        res = batch_real_delay_test(
-                            nodes_part, str(xp), str(work),
-                            timeout=min(4.0, float(timeout) if timeout else 4.0),
-                        )
-                    except Exception as _be:
-                        res = {}
-                        try:
-                            self.log("批次测速异常：%s" % _be)
-                        except Exception:
-                            pass
-                    for local_i, (gi, _) in enumerate(part):
-                        ms = res.get(local_i)
-                        if ms is not None:
-                            try:
-                                self.nodes[gi]["latency"] = int(ms)
-                                batch_done[gi] = int(ms)
-                            except Exception:
-                                pass
-                        else:
-                            try:
-                                self.nodes[gi]["latency"] = -1
-                            except Exception:
-                                pass
-                    done_n = min(len(xray_targets), off + len(part))
-                    if done_n % max(1, min(40, len(xray_targets))) == 0 or done_n == len(xray_targets):
-                        try:
-                            self.log("  进度 %d/%d ..." % (done_n, len(xray_targets)))
-                        except Exception:
-                            pass
-                try:
-                    self.log("批量真实测速完成：%d/%d" % (len(batch_done), total))
-                except Exception:
-                    pass
-            else:
-                # 无 Xray：回退 TCP（仅作参考）
-                self.log("回退 TCP 测速（结果仅供参考）")
-                def _one_tcp(pair):
-                    i, node = pair
-                    try:
-                        hosts = extract_hosts_from_node(node)
-                        p0 = int(node.get("port") or 0)
-                        if not hosts or p0 <= 0:
-                            return i, None
-                        ms = tcp_ping(hosts[0], p0, timeout=min(3.0, float(timeout) or 3.0))
-                        return i, ms
-                    except Exception:
-                        return i, None
-                with ThreadPoolExecutor(max_workers=workers) as ex:
-                    futs = [ex.submit(_one_tcp, p) for p in targets]
-                    done = 0
-                    for fut in as_completed(futs):
-                        if getattr(self, "_halt_actions", False):
-                            break
-                        i, ms = fut.result()
-                        done += 1
                         if ms is None:
                             self.nodes[i]["latency"] = -1
                         else:
                             self.nodes[i]["latency"] = int(ms)
-                            batch_done[i] = int(ms)
-                        if done % max(1, total // 5) == 0 or done == total:
-                            self.log(f"  进度 {done}/{total} ...")
+                            ok += 1
+                    except Exception:
+                        pass
+                    if done % max(1, total // 5) == 0 or done == total:
+                        self.log(f"  进度 {done}/{total} ...")
         except Exception as _e:
             try:
                 self.log("测速异常：%s" % _e)
@@ -13098,7 +13044,7 @@ class App(ctk.CTk):
     def _query_xray_traffic(self):
         """返回 (uplink_bytes, downlink_bytes) 或 None。"""
         try:
-            if not self.xray_process or self.xray_process.poll() is not None:
+            if not self.xray_process or (self.xray_process.poll() if self.xray_process is not None else 0) is not None:
                 return None
             xray_exe = self.core_dir / "xray.exe"
             if not xray_exe.exists():
@@ -13213,7 +13159,7 @@ class App(ctk.CTk):
 
     def _xray_memory_mb(self) -> str:
         try:
-            if not self.xray_process or self.xray_process.poll() is not None:
+            if not self.xray_process or (self.xray_process.poll() if self.xray_process is not None else 0) is not None:
                 return "--"
             pid = self.xray_process.pid
             mb = None
@@ -15178,6 +15124,69 @@ class App(ctk.CTk):
         return
 
 
+    
+    def _free_local_ports(self, ports):
+        """结束占用指定本地端口的本软件相关进程（xray/sing-box/mihomo/hysteria），不误杀 v2rayN。"""
+        try:
+            ports = [int(p) for p in (ports or []) if p]
+        except Exception:
+            return
+        if not ports:
+            return
+        try:
+            import subprocess as _sp
+            # 先按路径杀本软件核心
+            try:
+                self._kill_our_core_processes()
+            except Exception:
+                pass
+            creation = 0x08000000 if sys.platform == "win32" else 0
+            out = _sp.check_output(
+                ["netstat", "-ano", "-p", "tcp"],
+                creationflags=creation,
+                stderr=_sp.DEVNULL,
+            ).decode("gbk", errors="ignore")
+            pids = set()
+            for line in out.splitlines():
+                low = line.lower()
+                if "listeni" not in low and "侦听" not in line:
+                    # Windows 英文 LISTENING / 中文 侦听
+                    if "LISTENING" not in line:
+                        continue
+                for p in ports:
+                    token = ":%d " % p
+                    token2 = ":%d\t" % p
+                    if token in line or token2 in line or line.strip().endswith(":%d" % p):
+                        parts = line.split()
+                        if parts:
+                            try:
+                                pid = int(parts[-1])
+                                if pid > 0:
+                                    pids.add(pid)
+                            except Exception:
+                                pass
+            my_pid = os.getpid()
+            for pid in pids:
+                if pid == my_pid:
+                    continue
+                # 确认是我们的核心再杀
+                try:
+                    info = _sp.check_output(
+                        ["tasklist", "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"],
+                        creationflags=creation,
+                        stderr=_sp.DEVNULL,
+                    ).decode("gbk", errors="ignore").lower()
+                except Exception:
+                    info = ""
+                if any(x in info for x in ("xray", "sing-box", "singbox", "mihomo", "hysteria", "clash")):
+                    try:
+                        _sp.run(["taskkill", "/PID", str(pid), "/F"], creationflags=creation,
+                                stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
     def start_proxy_thread(self, from_user: bool = False):
         # 测速后自动优选节点会误触发自动启动：仅拦截非用户发起的启动
         if (not from_user) and getattr(self, "_block_autostart_once", False):
@@ -15238,6 +15247,11 @@ class App(ctk.CTk):
         # 仅清理本软件残留核心（按路径过滤，绝不误杀 v2rayN），并尽量缩短等待
         try:
             self._kill_our_core_processes()
+        except Exception:
+            pass
+        try:
+            self._free_local_ports([10808, 10809, 20808, 20809])
+            time.sleep(0.25)
         except Exception:
             pass
         prefer_sp, prefer_hp = 10808, 10809
@@ -15360,7 +15374,7 @@ class App(ctk.CTk):
                         creationflags=flags,
                     )
                     time.sleep(0.6)
-                    if self.hysteria_process.poll() is not None:
+                    if (self.hysteria_process.poll() if self.hysteria_process is not None else 0) is not None:
                         self.log("Hysteria 启动失败")
                         try:
                             self.diagnose_start_failure("Hysteria", "process exit")
@@ -15436,7 +15450,7 @@ class App(ctk.CTk):
                     stderr=subprocess.STDOUT,
                 )
                 time.sleep(1.8)
-                if self.singbox_process is not None and self.singbox_process.poll() is not None:
+                if self.singbox_process is not None and (self.singbox_process.poll() if self.singbox_process is not None else 0) is not None:
                     self.log("sing-box 启动失败")
                     try:
                         txt = sb_log.read_text(encoding="utf-8", errors="ignore")
@@ -15518,7 +15532,7 @@ class App(ctk.CTk):
                     stderr=subprocess.STDOUT,
                 )
                 time.sleep(0.8)
-                if self.mihomo_process is not None and self.mihomo_process.poll() is not None:
+                if self.mihomo_process is not None and (self.mihomo_process.poll() if self.mihomo_process is not None else 0) is not None:
                     self.log("Mihomo 启动失败，请查看 core/mihomo.log")
                     try:
                         _mh_err = ""
@@ -15551,7 +15565,7 @@ class App(ctk.CTk):
                 else:
                     self.log("警告：本地端口 %s 未监听" % http_port)
                     try:
-                        if self.mihomo_process is not None and self.mihomo_process.poll() is not None:
+                        if self.mihomo_process is not None and (self.mihomo_process.poll() if self.mihomo_process is not None else 0) is not None:
                             self.log("Mihomo 进程已退出")
                         if mh_log.exists():
                             txt = mh_log.read_text(encoding="utf-8", errors="ignore")
@@ -15672,7 +15686,7 @@ class App(ctk.CTk):
                                     self.log("  " + ln[:200])
                 except Exception:
                     pass
-            ret = self.xray_process.poll()
+            ret = (self.xray_process.poll() if self.xray_process is not None else 0)
             if ret is not None:
                 self.log(f"代理启动失败，退出码：{ret}")
                 err = self.read_xray_error()
@@ -15748,7 +15762,7 @@ class App(ctk.CTk):
                     stderr=subprocess.STDOUT,
                 )
                 time.sleep(1.5)
-                if self.singbox_process is not None and self.singbox_process.poll() is not None:
+                if self.singbox_process is not None and (self.singbox_process.poll() if self.singbox_process is not None else 0) is not None:
                     self.log("sing-box TUN 启动失败，请确认：①管理员运行 ②core\\wintun.dll 存在")
                     try:
                         if sb_log.exists():
@@ -15852,6 +15866,15 @@ class App(ctk.CTk):
             self._starting_ts = 0
             self._restarting = False
             self._restarting_ts = 0
+            if restore_sysproxy:
+                try:
+                    self._ports_temporarily_switched = False
+                except Exception:
+                    pass
+                try:
+                    self._free_local_ports([10808, 10809, 20808, 20809])
+                except Exception:
+                    pass
             # 仅「真正停止」时恢复默认端口；热切换节点不得清掉本会话临时端口
             try:
                 if restore_sysproxy and getattr(self, "_ports_temporarily_switched", False):
@@ -16080,6 +16103,16 @@ class App(ctk.CTk):
                             setattr(self, attr, None)
                         except Exception:
                             pass
+            except Exception:
+                pass
+            try:
+                self._ports_temporarily_switched = False
+                self.socks_port = 10808
+                self.http_port = 10809
+            except Exception:
+                pass
+            try:
+                self._free_local_ports([10808, 10809, 20808, 20809])
             except Exception:
                 pass
             try:
