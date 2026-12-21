@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.29.94"
+APP_VERSION = "0.29.95"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1249,11 +1249,13 @@ def parse_clash_proxies(text: str) -> list:
                 "private_key": fields.get("private-key") or fields.get("private_key") or "",
                 "public_key": fields.get("public-key") or fields.get("public_key") or "",
                 "preshared_key": fields.get("preshared-key") or fields.get("preshared_key") or fields.get("psk") or "",
-                "ip": fields.get("ip") or fields.get("address") or "",
+                # 注意：不可回落到 address（那是 server 主机名）
+                "ip": fields.get("ip") or "",
                 "ipv6": fields.get("ipv6") or "",
                 "dns": fields.get("dns") or "",
                 "mtu": fields.get("mtu") or "1280",
                 "reserved": fields.get("reserved") or "",
+                "allowed_ips": fields.get("allowed-ips") or fields.get("allowed_ips") or "",
                 "udp": True,
             }
         if node:
@@ -2362,7 +2364,8 @@ class App(ctk.CTk):
 
         row1 = ctk.CTkFrame(left_col, fg_color="transparent")
         row1.pack(fill="x", pady=(0, 6))
-        # 订阅下拉后台维护；搜索加长、URL 右缘对齐「13」下拉；两栏同高同色同字
+        # 订阅下拉后台维护
+        # 搜索右缘对齐「规则模式」；URL 右缘对齐「13」；两栏同高同色同字
         self.sub_select = ctk.CTkComboBox(
             row1, width=120, height=32, values=["（无订阅）"], state="readonly",
             command=self.on_sub_select
@@ -2371,9 +2374,9 @@ class App(ctk.CTk):
         _field_fg = ("#F1F5F9", "#1E293B")
         _field_bd = ("#CBD5E1", "#334155")
         _field_font = ("Microsoft YaHei UI", 12)
-        # 节点搜索：加长到约截图红框宽度
+        # 节点搜索 ≈ 并发+模式 整段宽度
         self.search_box = ctk.CTkFrame(
-            row1, width=230, height=32, corner_radius=6,
+            row1, width=250, height=32, corner_radius=6,
             fg_color=_field_fg, border_width=1, border_color=_field_bd,
         )
         self.search_box.pack(side="left", padx=(0, 8))
@@ -2389,9 +2392,9 @@ class App(ctk.CTk):
             self.filter_entry.bind("<Escape>", lambda e: self.clear_node_filter())
         except Exception:
             pass
-        # 订阅 URL：前段让位给搜索，右缘对齐下一排「13」灰色下拉右缘
+        # 订阅 URL：右缘对齐「13」下拉右缘
         self.url_box = ctk.CTkFrame(
-            row1, width=470, height=32, corner_radius=6,
+            row1, width=430, height=32, corner_radius=6,
             fg_color=_field_fg, border_width=1, border_color=_field_bd,
         )
         self.url_box.pack(side="left", padx=(0, 6))
@@ -5914,7 +5917,7 @@ class App(ctk.CTk):
         """全局热键设置（对标 v2rayN：按键捕获）。"""
         win = ctk.CTkToplevel(self)
         win.title("全局热键设置")
-        win.geometry("480x560")
+        win.geometry("480x480")
         win.transient(self)
         try:
             win.grab_set()
@@ -5991,8 +5994,6 @@ class App(ctk.CTk):
             return ent
 
         e_toggle = capture_row("显示主界面", getattr(self, "hotkey_toggle", "") or "")
-        e_start = capture_row("启动代理", getattr(self, "hotkey_start", "") or "")
-        e_stop = capture_row("停止代理", getattr(self, "hotkey_stop", "") or "")
         e_clear = capture_row("清除系统代理", getattr(self, "hotkey_clear_proxy", "") or "")
         e_set = capture_row("自动配置系统代理", getattr(self, "hotkey_set_proxy", "") or "")
         e_pac = capture_row("PAC 模式", getattr(self, "hotkey_pac", "") or "")
@@ -6019,9 +6020,9 @@ class App(ctk.CTk):
 
         def on_ok():
             self.hotkey_toggle = _clean(e_toggle.get())
-            self.hotkey_start = _clean(e_start.get())
-            self.hotkey_stop = _clean(e_stop.get())
-            self.hotkey_proxy = ""  # 不再使用合并启停
+            self.hotkey_start = ""
+            self.hotkey_stop = ""
+            self.hotkey_proxy = ""
             self.hotkey_clear_proxy = _clean(e_clear.get())
             self.hotkey_set_proxy = _clean(e_set.get())
             self.hotkey_pac = _clean(e_pac.get())
@@ -13113,11 +13114,29 @@ class App(ctk.CTk):
                 proxy["ip"] = v4
             if v6:
                 proxy["ipv6"] = v6
+            if not proxy.get("ip") and not proxy.get("ipv6"):
+                proxy["ip"] = "10.0.0.2/32"
             try:
                 proxy["mtu"] = int(node.get("mtu") or 1280)
             except Exception:
                 proxy["mtu"] = 1280
             proxy["udp"] = True
+            allowed = node.get("allowed_ips") or node.get("allowed-ips") or ""
+            if isinstance(allowed, str) and allowed.strip():
+                proxy["allowed-ips"] = [x.strip() for x in re.split(r"[\s,;]+", allowed) if x.strip()]
+            elif isinstance(allowed, list) and allowed:
+                proxy["allowed-ips"] = allowed
+            else:
+                proxy["allowed-ips"] = ["0.0.0.0/0", "::/0"]
+            reserved = node.get("reserved") or ""
+            if reserved:
+                try:
+                    if isinstance(reserved, str) and "," in reserved:
+                        proxy["reserved"] = [int(x.strip()) for x in reserved.split(",") if x.strip()]
+                    elif isinstance(reserved, list):
+                        proxy["reserved"] = reserved
+                except Exception:
+                    pass
             dns = node.get("dns") or ""
             if isinstance(dns, str) and dns.strip():
                 # 可能是 "1.1.1.1, 8.8.8.8" 或 yaml 残留
