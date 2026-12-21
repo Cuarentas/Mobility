@@ -74,7 +74,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.9"
+APP_VERSION = "0.30.10"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -9115,18 +9115,11 @@ class App(ctk.CTk):
             pass
 
     def _on_window_unmap(self, event=None):
-        try:
-            if event is not None and getattr(event, "widget", None) is not self:
-                return
-        except Exception:
-            pass
-        try:
-            self._suspend_ui_refresh = True
-        except Exception:
-            pass
+        # 不挂起 UI 刷新，避免还原时 CTk 控件黑屏
+        return
 
     def _on_window_map(self, event=None):
-        """最小化恢复：避免黑屏。"""
+        """最小化还原：强制整窗重绘，修复 CTk 黑块。"""
         try:
             if event is not None and getattr(event, "widget", None) is not self:
                 return
@@ -9137,49 +9130,58 @@ class App(ctk.CTk):
         if getattr(self, "_map_busy", False):
             return
         self._map_busy = True
+        try:
+            self._suspend_ui_refresh = False
+        except Exception:
+            pass
 
-        def _finish():
+        def _paint():
             try:
-                self._map_busy = False
-            except Exception:
-                pass
-
-        def _redraw():
-            try:
-                self._suspend_ui_refresh = False
-            except Exception:
-                pass
-            try:
-                self.attributes("-alpha", 1.0)
-            except Exception:
-                pass
-            try:
-                self.deiconify()
-                self.lift()
-            except Exception:
-                pass
-            try:
-                self.update_idletasks()
-            except Exception:
-                pass
-            try:
-                self.after(30, _finish)
-            except Exception:
-                _finish()
+                try:
+                    self.attributes("-alpha", 1.0)
+                except Exception:
+                    pass
+                try:
+                    self.deiconify()
+                    self.state("normal")
+                    self.lift()
+                except Exception:
+                    pass
+                try:
+                    self.update_idletasks()
+                    self.update()
+                except Exception:
+                    pass
+                # 逐级刷新子控件（CTk 黑屏常见修复）
+                try:
+                    for w in self.winfo_children():
+                        try:
+                            w.update_idletasks()
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+                try:
+                    tree = getattr(self, "tree", None)
+                    if tree is not None:
+                        tree.update_idletasks()
+                except Exception:
+                    pass
+            finally:
+                try:
+                    self._map_busy = False
+                except Exception:
+                    pass
 
         try:
-            self.after(10, _redraw)
+            self.after(30, _paint)
+            self.after(120, _paint)
         except Exception:
-            _finish()
+            self._map_busy = False
 
 
     def _on_window_unmap(self, event=None):
-        try:
-            if event is not None and getattr(event, "widget", None) is not self:
-                return
-        except Exception:
-            return
-
+        return
 
     def tray_show_window(self, icon=None, item=None):
         def _do():
@@ -11584,6 +11586,11 @@ class App(ctk.CTk):
     def test_all(self, only_filtered: bool = False, only_group: str | None = None):
 
         self.is_testing = True
+        try:
+            import time as _t
+            self._test_t0 = _t.time()
+        except Exception:
+            self._test_t0 = 0
         if bool(getattr(self, "tun_enabled", False)) and bool(getattr(self, "is_running", False)):
             try:
                 self.log("提示：TUN 运行中，测速使用直连 TCP（避免被 TUN 劫持导致全超时）")
@@ -11714,108 +11721,31 @@ class App(ctk.CTk):
                     else:
                         self.nodes[i]["latency"] = int(ms)
                         ok += 1
-                    if done % max(1, total // 5) == 0 or done == total:
-                        self.log(f"  进度 {done}/{total} ...")
+                    step = max(20, total // 10)
+                    if done % step == 0 or done == total:
+                        d, tot = done, total
+                        try:
+                            self.after(0, lambda d=d, tot=tot: self.log("  进度 %d/%d ..." % (d, tot)))
+                        except Exception:
+                            try:
+                                self.log("  进度 %d/%d ..." % (d, tot))
+                            except Exception:
+                                pass
         finally:
             self._suspend_ui_refresh = False
 
-        # ---- 第二阶段：对 TCP 可达节点做真实 HTTP 连通校验（限量+分批，尽量不拖慢）----
-        # 仅校验 Xray 可构建出站的协议；MASQUE/AnyTLS/WG 等仍保留 TCP 结果
-        real_ok = 0
-        real_fail = 0
         try:
-            tcp_hits = []
-            for i, n in targets:
-                if not isinstance(n, dict):
-                    continue
-                lat = n.get("latency")
-                if not (isinstance(lat, int) and lat >= 0):
-                    continue
-                proto = str(n.get("protocol") or "").lower()
-                if proto in ("masque", "anytls", "wireguard", "wg", "hysteria2", "hysteria", "tuic"):
-                    continue
-                tcp_hits.append((lat, i, n))
-            tcp_hits.sort(key=lambda x: x[0])
-            # 最多校验 36 个最快 TCP 节点，平衡速度与准确性
-            max_real = 36
-            batch_size = 12
-            tcp_hits = tcp_hits[:max_real]
-            if getattr(self, "_tun_speedtest_tcp_only", False):
-                tcp_hits = []
-            if tcp_hits:
-                xray = None
-                try:
-                    xray = find_xray()
-                except Exception:
-                    xray = None
-                if xray and Path(str(xray)).exists():
-                    self.log("连通校验：对 %d 个 TCP 可达节点做真实 HTTP 探测..." % len(tcp_hits))
-                    work = Path(self.core_dir) / "delay_test"
-                    work.mkdir(parents=True, exist_ok=True)
-                    for off in range(0, len(tcp_hits), batch_size):
-                        if getattr(self, "_halt_actions", False):
-                            break
-                        chunk = tcp_hits[off:off + batch_size]
-                        nodes_chunk = [n for _, _, n in chunk]
-                        try:
-                            res = batch_real_delay_test(
-                                nodes_chunk,
-                                str(xray),
-                                str(work),
-                                timeout=min(3.5, float(timeout) if timeout else 3.5),
-                            )
-                        except Exception:
-                            res = {}
-                        for local_i, (lat, gi, n) in enumerate(chunk):
-                            ms = res.get(local_i)
-                            if ms is not None and int(ms) >= 0:
-                                self.nodes[gi]["latency"] = int(ms)
-                                self.nodes[gi]["_latency_kind"] = "real"
-                                real_ok += 1
-                            else:
-                                # 真实代理测失败：回退 TCP 延迟（CDN/Trojan 常见），避免整组全超时
-                                try:
-                                    host = str(n.get("address") or "")
-                                    port = int(n.get("port") or 0)
-                                    tcp_ms = tcp_ping(host, port, timeout=min(2.5, float(timeout) if timeout else 2.5)) if host and port else None
-                                except Exception:
-                                    tcp_ms = None
-                                if tcp_ms is not None and int(tcp_ms) >= 0:
-                                    self.nodes[gi]["latency"] = int(tcp_ms)
-                                    self.nodes[gi]["_latency_kind"] = "tcp"
-                                else:
-                                    self.nodes[gi]["latency"] = -1
-                                self.nodes[gi]["_latency_kind"] = "tcp_only_fail"
-                                real_fail += 1
-                    if real_ok or real_fail:
-                        self.log("连通校验完成：可用 %d / 不可用 %d（已剔除假延迟）" % (real_ok, real_fail))
-                else:
-                    self.log("未找到 Xray，跳过真实连通校验（仅 TCP）")
-        except Exception as e:
-            try:
-                self.log("连通校验异常：%s" % e)
-            except Exception:
-                pass
-
-        # 重新统计成功数
-        ok = 0
-        for i, n in targets:
-            try:
-                if isinstance(n, dict) and isinstance(n.get("latency"), int) and n["latency"] >= 0:
-                    ok += 1
-            except Exception:
-                pass
-
-        elapsed = time.perf_counter() - t_start
-        self.log(f"测速完成：成功 {ok}/{total}，耗时 {elapsed:.1f}s")
-        if ok == 0 and total > 0:
-            self.log("提示：全部超时可能是本机网络无法直连这些地址（需代理环境）或节点已失效")
-        # 测速后按延迟排序（拖拽后的顺序仅在未重新测速时保留）
-        if ok < total:
+            import time as _t
+            elapsed = _t.time() - float(getattr(self, "_test_t0", _t.time()) or _t.time())
+        except Exception:
+            elapsed = 0
+        try:
+            self.log("测速完成：成功 %d/%d，耗时 %.1fs" % (ok, total, elapsed))
+        except Exception:
             pass
 
         ranked = sorted(
-            [n for n in self.nodes if isinstance(n.get("latency"), int) and n["latency"] >= 0],
+            [n for n in self.nodes if isinstance(n, dict) and isinstance(n.get("latency"), int) and n["latency"] >= 0],
             key=lambda x: x["latency"]
         )
         for n in ranked[:5]:
@@ -16109,7 +16039,6 @@ class App(ctk.CTk):
             except Exception:
                 pass
             try:
-                # 还原系统代理，避免影响 v2rayN 等
                 self.restore_proxy_backup()
             except Exception:
                 try:
@@ -16120,8 +16049,41 @@ class App(ctk.CTk):
                 self._force_clear_our_proxy_if_stale()
             except Exception:
                 pass
+            # 二次确认：若仍指向本软件端口则强制关闭系统代理
+            try:
+                reg = self._read_proxy_reg()
+                v = (reg.get("ProxyServer") or "").lower().replace(" ", "")
+                ours = ("127.0.0.1:10808", "127.0.0.1:10809", "127.0.0.1:20808", "127.0.0.1:20809")
+                if any(x in v for x in ours):
+                    import winreg
+                    key_path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+                    k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_ALL_ACCESS)
+                    winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, 0)
+                    try:
+                        winreg.DeleteValue(k, "ProxyServer")
+                    except Exception:
+                        pass
+                    try:
+                        winreg.CloseKey(k)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
             try:
                 self._notify_proxy_change()
+            except Exception:
+                pass
+            try:
+                import time as _t
+                _t.sleep(0.05)
+                self._notify_proxy_change()
+            except Exception:
+                pass
+            try:
+                bp = self._proxy_backup_path()
+                if bp.exists():
+                    bp.unlink()
+                self._proxy_backup = None
             except Exception:
                 pass
             try:
