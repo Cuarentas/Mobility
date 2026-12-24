@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.14"
+APP_VERSION = "0.30.15"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2554,14 +2554,22 @@ class App(ctk.CTk):
             self.search_box, text="×", width=26, height=26, corner_radius=4,
             fg_color="transparent", hover_color=("#E2E8F0", "#334155"),
             text_color=("#64748B", "#94A3B8"),
-            command=lambda: self.clear_node_filter(),
+            command=self.clear_node_filter,
         )
         self.clear_search_btn.pack(side="right", padx=(0, 4), pady=2)
+        try:
+            self.clear_search_btn.bind("<Button-1>", lambda e: self.clear_node_filter())
+        except Exception:
+            pass
         try:
             self.filter_entry.bind("<Return>", lambda e: self._search_enter())
             self.filter_entry.bind("<KP_Enter>", lambda e: self._search_enter())
             self.filter_entry.bind("<Escape>", lambda e: self.clear_node_filter())
+            # 回车才过滤；按键仅同步关键字
             self.filter_entry.bind("<KeyRelease>", lambda e: self._on_search_key(e))
+            if getattr(self.filter_entry, "_entry", None) is not None:
+                self.filter_entry._entry.bind("<Return>", lambda e: self._search_enter())
+                self.filter_entry._entry.bind("<Escape>", lambda e: self.clear_node_filter())
         except Exception:
             pass
 
@@ -9175,7 +9183,7 @@ class App(ctk.CTk):
 
 
     def _on_window_map(self, event=None):
-        """仅在「曾经最小化」后还原时轻量重绘，启动时不折腾。"""
+        """最小化还原：withdraw/deiconify 循环修复 CTk 黑屏（不对启动时的 Map 动手）。"""
         try:
             if event is not None and getattr(event, "widget", None) is not self:
                 return
@@ -9192,55 +9200,79 @@ class App(ctk.CTk):
             self._suspend_ui_refresh = False
         except Exception:
             pass
-        try:
-            self.after(40, self._force_window_repaint)
-            self.after(250, lambda: (self._force_window_repaint(), setattr(self, "_map_busy", False), setattr(self, "_was_iconic", False)))
-        except Exception:
+
+        def _fix():
             try:
-                self._map_busy = False
-                self._was_iconic = False
-            except Exception:
-                pass
+                # 关键完整窗口再显示，避免 CTk 缓冲残留黑帧
+                try:
+                    geo = self.geometry()
+                except Exception:
+                    geo = "980x780"
+                try:
+                    self.withdraw()
+                except Exception:
+                    pass
+                try:
+                    self.deiconify()
+                    self.state("normal")
+                    self.geometry(geo)
+                    self.lift()
+                    self.focus_force()
+                except Exception:
+                    pass
+                try:
+                    self.update_idletasks()
+                    self.update()
+                except Exception:
+                    pass
+                try:
+                    tree = getattr(self, "node_tree", None)
+                    if tree is not None:
+                        tree.update_idletasks()
+                except Exception:
+                    pass
+            finally:
+                try:
+                    self._was_iconic = False
+                    self._map_busy = False
+                except Exception:
+                    pass
+
+        try:
+            self.after(20, _fix)
+        except Exception:
+            self._map_busy = False
+            self._was_iconic = False
 
     def _force_window_repaint(self):
-        """轻量重绘：禁止切换外观模式（会整窗变黑）。"""
         try:
             self.deiconify()
             self.state("normal")
             self.lift()
-        except Exception:
-            pass
-        try:
             self.update_idletasks()
-        except Exception:
-            pass
-        try:
-            tree = getattr(self, "node_tree", None) or getattr(self, "tree", None)
-            if tree is not None:
-                tree.update_idletasks()
         except Exception:
             pass
 
     def _on_window_visibility(self, event=None):
-        try:
-            if not getattr(self, "_ui_ready", False):
-                return
-            if not getattr(self, "_was_iconic", False):
-                return
-            if str(self.state() or "") == "iconic":
-                return
-            if getattr(self, "_map_busy", False):
-                return
-            self.after(60, self._force_window_repaint)
-        except Exception:
-            pass
-
+        return
 
     def _on_window_unmap(self, event=None):
         try:
-            self._was_iconic = True
+            if event is not None and getattr(event, "widget", None) is not self:
+                return
         except Exception:
             pass
+        try:
+            # 任务栏最小化
+            if str(self.state() or "") == "iconic":
+                self._was_iconic = True
+        except Exception:
+            try:
+                self._was_iconic = True
+            except Exception:
+                pass
+
+
 
     def tray_show_window(self, icon=None, item=None):
         def _do():
@@ -9980,25 +10012,114 @@ class App(ctk.CTk):
         except Exception:
             pass
 
-    def apply_node_filter(self):
-        """按搜索框关键字过滤节点列表（回车触发）。"""
+    def _get_search_keyword(self) -> str:
+        """从搜索框读取关键字（兼容 CTkEntry 内部 _entry）。"""
         txt = ""
-        try:
-            fv = getattr(self, "filter_var", None)
-            if fv is not None:
-                txt = (fv.get() or "").strip()
-        except Exception:
-            txt = ""
-        if not txt:
-            try:
-                fe = getattr(self, "filter_entry", None)
-                if fe is not None:
-                    txt = (fe.get() or "").strip()
-            except Exception:
-                txt = ""
+        fe = getattr(self, "filter_entry", None)
+        if fe is not None:
+            for getter in (
+                lambda: fe.get(),
+                lambda: getattr(fe, "_entry", None).get() if getattr(fe, "_entry", None) else "",
+            ):
+                try:
+                    v = (getter() or "").strip()
+                    if v:
+                        txt = v
+                        break
+                except Exception:
+                    pass
         if txt in ("搜索节点", "节点搜索", "🔍 搜索节点", "🔍搜索节点"):
             txt = ""
+        return txt
+
+    def apply_node_filter(self):
+        """回车后按关键字过滤节点（协议/名称/地址/分组）。"""
+        txt = self._get_search_keyword()
         self.filter_text = txt
+        try:
+            self._last_refresh_ts = 0
+            self._suspend_ui_refresh = False
+            self._refreshing_list = False
+            self._restoring_window = False
+            self._switching_node = False
+        except Exception:
+            pass
+        try:
+            self._refresh_node_list_impl(keep_selection=True, resort=False)
+        except Exception as ex:
+            try:
+                self.log("搜索失败：%s" % ex)
+            except Exception:
+                pass
+            try:
+                self.refresh_node_list(keep_selection=True, resort=False)
+            except Exception:
+                pass
+        # 若刷新后树仍无过滤，直接对 Treeview 行做一次兜底隐藏
+        try:
+            if txt:
+                self._filter_tree_rows_fallback(txt)
+                tree = getattr(self, "node_tree", None)
+                n = len(tree.get_children()) if tree is not None else 0
+                self.log("搜索「%s」→ %d 条" % (txt, n))
+        except Exception:
+            pass
+
+    def _filter_tree_rows_fallback(self, kw: str):
+        """直接按 Treeview 已显示内容过滤（兜底）。"""
+        tree = getattr(self, "node_tree", None)
+        if tree is None:
+            return
+        kw = (kw or "").strip().lower()
+        if not kw:
+            return
+        meta = getattr(self, "_tree_iid_node", None) or {}
+        keep = []
+        for iid in tree.get_children():
+            n = meta.get(iid)
+            ok = False
+            if isinstance(n, dict):
+                blob = "%s %s %s %s %s %s %s" % (
+                    n.get("name") or "",
+                    n.get("protocol") or "",
+                    n.get("address") or "",
+                    n.get("network") or "",
+                    n.get("_group") or n.get("group") or "",
+                    n.get("port") or "",
+                    n.get("remark") or "",
+                )
+                ok = kw in blob.lower()
+            if not ok:
+                try:
+                    vals = tree.item(iid, "values") or ()
+                    ok = kw in (" ".join(str(x) for x in vals)).lower()
+                except Exception:
+                    ok = False
+            if ok:
+                keep.append(iid)
+            else:
+                try:
+                    tree.detach(iid)
+                except Exception:
+                    try:
+                        tree.delete(iid)
+                    except Exception:
+                        pass
+
+    def clear_node_filter(self):
+        """清空搜索框并恢复完整列表。"""
+        fe = getattr(self, "filter_entry", None)
+        if fe is not None:
+            try:
+                fe.delete(0, "end")
+            except Exception:
+                pass
+            try:
+                if getattr(fe, "_entry", None) is not None:
+                    fe._entry.delete(0, "end")
+            except Exception:
+                pass
+        self.filter_text = ""
         try:
             self._last_refresh_ts = 0
             self._suspend_ui_refresh = False
@@ -10008,50 +10129,15 @@ class App(ctk.CTk):
             pass
         try:
             self._refresh_node_list_impl(keep_selection=True, resort=False)
-        except Exception as ex:
-            try:
-                self.log("搜索刷新失败：%s" % ex)
-            except Exception:
-                pass
-            try:
-                self.refresh_node_list(keep_selection=True, resort=False)
-            except Exception:
-                pass
-        if txt:
-            try:
-                tree = getattr(self, "node_tree", None)
-                n = len(tree.get_children()) if tree is not None else 0
-                self.log("搜索「%s」→ %d 条" % (txt, n))
-            except Exception:
-                pass
-
-    def clear_node_filter(self):
-        try:
-            fv = getattr(self, "filter_var", None)
-            if fv is not None:
-                fv.set("")
-        except Exception:
-            pass
-        try:
-            fe = getattr(self, "filter_entry", None)
-            if fe is not None:
-                fe.delete(0, "end")
-        except Exception:
-            pass
-        self.filter_text = ""
-        try:
-            self._last_refresh_ts = 0
-            self._suspend_ui_refresh = False
-            self._refreshing_list = False
-        except Exception:
-            pass
-        try:
-            self._refresh_node_list_impl(keep_selection=True, resort=False)
         except Exception:
             try:
                 self.refresh_node_list(keep_selection=True, resort=False)
             except Exception:
                 pass
+        try:
+            self.log("已清除搜索过滤")
+        except Exception:
+            pass
 
 
     def on_lan_option(self):
@@ -12217,7 +12303,7 @@ class App(ctk.CTk):
         # 直连模式时默认出站改为 direct，更干净
         outbounds = [
             outbound,
-            {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "AsIs"}},
+            {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "UseIP"}},
             {"tag": "block", "protocol": "blackhole"},
         ]
         try:
@@ -12233,7 +12319,7 @@ class App(ctk.CTk):
         if mode == "直连模式":
             # 把 direct 放第一位作为默认
             outbounds = [
-                {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "AsIs"}},
+                {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "UseIP"}},
                 outbound,
                 {"tag": "block", "protocol": "blackhole"},
             ]
@@ -12290,7 +12376,7 @@ class App(ctk.CTk):
             ],
             "outbounds": outbounds,
             "routing": {
-                "domainStrategy": "AsIs",
+                "domainStrategy": "IPIfNonMatch",
                 "rules": self.build_routing_rules(),
             },
         }
