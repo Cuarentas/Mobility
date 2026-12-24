@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.12"
+APP_VERSION = "0.30.13"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2457,6 +2457,7 @@ class App(ctk.CTk):
         try:
             self.bind("<Map>", self._on_window_map, add="+")
             self.bind("<Unmap>", self._on_window_unmap, add="+")
+            self.bind("<Visibility>", self._on_window_visibility, add="+")
         except Exception:
             pass
         try:
@@ -2545,7 +2546,7 @@ class App(ctk.CTk):
         self.filter_var = __import__("tkinter").StringVar(value="")
         self.filter_entry = ctk.CTkEntry(
             self.search_box, height=28, border_width=0,
-            fg_color="transparent", placeholder_text="搜索节点",
+            fg_color="transparent", placeholder_text="🔍 搜索节点",
             font=_field_font, textvariable=self.filter_var,
         )
         self.filter_entry.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=2)
@@ -2573,7 +2574,7 @@ class App(ctk.CTk):
         self.url_box.grid_propagate(False)
         self.entry = ctk.CTkEntry(
             self.url_box, height=28, border_width=0,
-            fg_color="transparent", placeholder_text="订阅 URL 或节点链接",
+            fg_color="transparent", placeholder_text="🔗 订阅 URL 或节点链接",
             font=_field_font,
         )
         self.entry.pack(side="left", fill="x", expand=True, padx=(8, 0), pady=2)
@@ -9172,9 +9173,6 @@ class App(ctk.CTk):
         except Exception:
             pass
 
-    def _on_window_unmap(self, event=None):
-        # 不挂起 UI 刷新，避免还原时 CTk 控件黑屏
-        return
 
     def _on_window_map(self, event=None):
         """最小化还原：强制 CTk 重绘，消除黑屏。"""
@@ -9193,74 +9191,90 @@ class App(ctk.CTk):
             self._restoring_window = True
         except Exception:
             pass
-
-        def _repaint(step=0):
-            try:
-                try:
-                    self.attributes("-alpha", 0.99 if step == 0 else 1.0)
-                except Exception:
-                    pass
-                try:
-                    self.deiconify()
-                    self.state("normal")
-                    self.lift()
-                    self.focus_force()
-                except Exception:
-                    pass
-                try:
-                    self.update_idletasks()
-                    self.update()
-                except Exception:
-                    pass
-                if step >= 1:
-                    try:
-                        stack = list(self.winfo_children())
-                        while stack:
-                            w = stack.pop(0)
-                            try:
-                                if hasattr(w, "cget") and hasattr(w, "configure"):
-                                    try:
-                                        fc = w.cget("fg_color")
-                                        w.configure(fg_color=fc)
-                                    except Exception:
-                                        pass
-                                    try:
-                                        tc = w.cget("text_color")
-                                        w.configure(text_color=tc)
-                                    except Exception:
-                                        pass
-                            except Exception:
-                                pass
-                            try:
-                                stack.extend(w.winfo_children())
-                            except Exception:
-                                pass
-                    except Exception:
-                        pass
-                try:
-                    tree = getattr(self, "node_tree", None) or getattr(self, "tree", None)
-                    if tree is not None:
-                        tree.update_idletasks()
-                except Exception:
-                    pass
-            finally:
-                if step >= 2:
-                    try:
-                        self._restoring_window = False
-                        self._map_busy = False
-                    except Exception:
-                        pass
-
         try:
-            self.after(20, lambda: _repaint(0))
-            self.after(80, lambda: _repaint(1))
-            self.after(200, lambda: _repaint(2))
+            self.after(30, self._force_window_repaint)
+            self.after(150, self._force_window_repaint)
+            self.after(400, lambda: (self._force_window_repaint(), setattr(self, "_map_busy", False), setattr(self, "_restoring_window", False), setattr(self, "_was_iconic", False)))
         except Exception:
             try:
-                self._restoring_window = False
                 self._map_busy = False
+                self._restoring_window = False
             except Exception:
                 pass
+
+    def _force_window_repaint(self):
+        """CTk 最小化还原黑屏专用：alpha + 外观模式闪断 + 子控件重配色。"""
+        try:
+            self.deiconify()
+            self.state("normal")
+            self.lift()
+        except Exception:
+            pass
+        try:
+            self.attributes("-alpha", 0.99)
+            self.update_idletasks()
+            self.attributes("-alpha", 1.0)
+        except Exception:
+            pass
+        # 关键模式快速切换触发 CTk 全量重绘（对黑块最有效）
+        try:
+            mode = ctk.get_appearance_mode()
+            alt = "Light" if str(mode).lower() == "dark" else "Dark"
+            ctk.set_appearance_mode(alt)
+            self.update_idletasks()
+            ctk.set_appearance_mode(mode if mode in ("Light", "Dark", "System") else "System")
+            self.update_idletasks()
+        except Exception:
+            pass
+        try:
+            stack = list(self.winfo_children())
+            n = 0
+            while stack and n < 80:
+                w = stack.pop(0)
+                n += 1
+                try:
+                    if hasattr(w, "cget") and hasattr(w, "configure"):
+                        try:
+                            fc = w.cget("fg_color")
+                            w.configure(fg_color=fc)
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+                try:
+                    stack.extend(list(w.winfo_children())[:12])
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        try:
+            tree = getattr(self, "node_tree", None) or getattr(self, "tree", None)
+            if tree is not None:
+                tree.update_idletasks()
+        except Exception:
+            pass
+        try:
+            self.update()
+        except Exception:
+            pass
+
+    def _on_window_visibility(self, event=None):
+        """从任务栏点回来时 Visibility 也会触发，补一次重绘。"""
+        try:
+            if not getattr(self, "_ui_ready", False):
+                return
+            if not getattr(self, "_was_iconic", False):
+                return
+            state = str(self.state() or "")
+            if state == "iconic":
+                return
+            if getattr(self, "_map_busy", False):
+                return
+            self._was_iconic = False
+            self.after(50, self._force_window_repaint)
+            self.after(200, self._force_window_repaint)
+        except Exception:
+            pass
 
 
     def _on_window_unmap(self, event=None):
@@ -9998,7 +10012,7 @@ class App(ctk.CTk):
                 fe = getattr(self, "filter_entry", None)
                 if fe is not None:
                     txt = (fe.get() or "").strip()
-            if txt in ("搜索节点", "节点搜索"):
+            if txt in ("搜索节点", "节点搜索", "🔍 搜索节点", "🔍搜索节点"):
                 txt = ""
             self.filter_text = txt
         except Exception:
@@ -10020,7 +10034,7 @@ class App(ctk.CTk):
                     txt = (fe.get() or "").strip()
             except Exception:
                 txt = ""
-        if txt in ("搜索节点", "节点搜索"):
+        if txt in ("搜索节点", "节点搜索", "🔍 搜索节点", "🔍搜索节点"):
             txt = ""
         self.filter_text = txt
         try:
