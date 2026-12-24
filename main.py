@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.21"
+APP_VERSION = "0.31.0"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2407,6 +2407,8 @@ class App(ctk.CTk):
         self.routing_extra_ip_direct = ""
         self.routing_extra_ip_proxy = ""
         self.routing_abroad_only = False
+        self.routing_process_direct = ""
+        self.routing_process_proxy = ""
         self.health_check_enabled = False
         self.health_check_interval_min = 5
         self._health_job = None
@@ -6280,6 +6282,9 @@ class App(ctk.CTk):
         tb_block = box("拦截（黑名单）", getattr(self, "routing_extra_block", "") or "")
         tb_ip_d = box("强制直连 IP/CIDR", getattr(self, "routing_extra_ip_direct", "") or "")
         tb_ip_p = box("强制代理 IP/CIDR", getattr(self, "routing_extra_ip_proxy", "") or "")
+        tb_proc_d = box("进程直连（每行一个进程名，如 telegram.exe）", getattr(self, "routing_process_direct", "") or "")
+        tb_proc_p = box("进程代理（每行一个进程名）", getattr(self, "routing_process_proxy", "") or "")
+
 
         ie = ctk.CTkFrame(form, fg_color="transparent")
         ie.pack(fill="x", pady=(6, 2))
@@ -6410,6 +6415,11 @@ class App(ctk.CTk):
             self.routing_extra_block = tb_block.get("1.0", "end").strip()
             self.routing_extra_ip_direct = tb_ip_d.get("1.0", "end").strip()
             self.routing_extra_ip_proxy = tb_ip_p.get("1.0", "end").strip()
+            try:
+                self.routing_process_direct = tb_proc_d.get("1.0", "end").strip()
+                self.routing_process_proxy = tb_proc_p.get("1.0", "end").strip()
+            except Exception:
+                pass
             self.direct_domains = ",".join(
                 [x.strip() for x in self.routing_extra_direct.replace(",", "\n").splitlines() if x.strip()]
             )
@@ -6417,7 +6427,7 @@ class App(ctk.CTk):
                 [x.strip() for x in self.routing_extra_proxy.replace(",", "\n").splitlines() if x.strip()]
             )
             self.save_settings()
-            self.log("路由规则已保存，请重新启动代理")
+            self.log("操作：路由规则已保存（进程规则在 Mihomo 下生效，请重新启动代理）")
             try:
                 win.grab_release()
             except Exception:
@@ -9557,7 +9567,9 @@ class App(ctk.CTk):
                 "routing_extra_block": getattr(self, "routing_extra_block", "") or "",
                 "routing_extra_ip_direct": getattr(self, "routing_extra_ip_direct", "") or "",
                 "routing_extra_ip_proxy": getattr(self, "routing_extra_ip_proxy", "") or "",
-                "routing_abroad_only": bool(getattr(self, "routing_abroad_only", False)),
+                "routing_process_direct": getattr(self, "routing_process_direct", "") or "",
+            "routing_process_proxy": getattr(self, "routing_process_proxy", "") or "",
+            "routing_abroad_only": bool(getattr(self, "routing_abroad_only", False)),
                 "policy_groups": list(getattr(self, "policy_groups", []) or []),
                 "chain_proxy": dict(getattr(self, "chain_proxy", {}) or {}),
                 "custom_config_text": getattr(self, "custom_config_text", "") or "",
@@ -9715,6 +9727,8 @@ class App(ctk.CTk):
             self.routing_extra_block = data.get("routing_extra_block") or ""
             self.routing_extra_ip_direct = data.get("routing_extra_ip_direct") or ""
             self.routing_extra_ip_proxy = data.get("routing_extra_ip_proxy") or ""
+            self.routing_process_direct = str(data.get("routing_process_direct", "") or "")
+            self.routing_process_proxy = str(data.get("routing_process_proxy", "") or "")
             self.routing_abroad_only = bool(data.get("routing_abroad_only", False))
             self.policy_groups = list(data.get("policy_groups") or [])
             self.chain_proxy = dict(data.get("chain_proxy") or {"enabled": False, "pre_key": ""})
@@ -11736,6 +11750,55 @@ class App(ctk.CTk):
         self.save_settings()
         self.log(f"日志级别：{self.log_level}（重启代理后生效）")
 
+    def export_latency_csv(self):
+        try:
+            from tkinter import filedialog
+            path = filedialog.asksaveasfilename(
+                title="导出测速结果", defaultextension=".csv",
+                initialfile="mobility_latency.csv",
+                filetypes=[("CSV", "*.csv"), ("All", "*.*")],
+            )
+            if not path:
+                return
+            import csv
+            with open(path, "w", newline="", encoding="utf-8-sig") as f:
+                w = csv.writer(f)
+                w.writerow(["协议", "名称", "地址", "端口", "分组", "延迟ms", "流量"])
+                for n in list(self.nodes or []):
+                    if not isinstance(n, dict):
+                        continue
+                    lat = n.get("latency")
+                    if isinstance(lat, int) and lat >= 0:
+                        lat_s = str(lat)
+                    elif lat == -1:
+                        lat_s = "超时"
+                    else:
+                        lat_s = ""
+                    w.writerow([
+                        n.get("protocol") or "",
+                        n.get("name") or "",
+                        n.get("address") or "",
+                        n.get("port") or "",
+                        n.get("_group") or n.get("group") or "",
+                        lat_s,
+                        n.get("traffic") or n.get("total_bytes") or "",
+                    ])
+            self.log("操作：已导出测速结果 %s" % path)
+        except Exception as ex:
+            self.log("操作：导出测速失败：%s" % ex)
+
+    def retry_load_subscription(self):
+        try:
+            self.log("操作：重试拉取订阅…")
+            if hasattr(self, "load_subscription"):
+                self.load_subscription()
+            elif hasattr(self, "on_load"):
+                self.on_load()
+            else:
+                self.log("操作：未找到加载入口")
+        except Exception as ex:
+            self.log("操作：重试失败：%s" % ex)
+
     def test_all_thread(self):
         if self.is_testing:
             self.log("正在测速中，请稍候...")
@@ -13630,6 +13693,27 @@ class App(ctk.CTk):
         except Exception:
             self._stats_busy = False
 
+    def _tick_node_traffic(self):
+        try:
+            if not getattr(self, "is_running", False):
+                try:
+                    self._node_traffic_tick_on = False
+                except Exception:
+                    pass
+                return
+            if getattr(self, "_stats_busy", False):
+                self.after(5000, self._tick_node_traffic)
+                return
+            self._light_traffic_only = True
+            self._stats_busy = True
+            Thread(target=self._sample_stats_worker, daemon=True).start()
+        except Exception:
+            pass
+        try:
+            self.after(5000, self._tick_node_traffic)
+        except Exception:
+            pass
+
     def on_live_stats_toggle(self):
         try:
             self.live_stats_enabled = bool(self.live_stats_var.get())
@@ -14230,6 +14314,18 @@ class App(ctk.CTk):
                 "MATCH,PROXY",
             ])
 
+        try:
+            for _line in (getattr(self, "routing_process_direct", "") or "").replace(",", "\n").splitlines():
+                _pn = (_line or "").strip()
+                if _pn:
+                    rules.insert(0, "PROCESS-NAME,%s,DIRECT" % _pn)
+            for _line in (getattr(self, "routing_process_proxy", "") or "").replace(",", "\n").splitlines():
+                _pn = (_line or "").strip()
+                if _pn:
+                    rules.insert(0, "PROCESS-NAME,%s,PROXY" % _pn)
+        except Exception:
+            pass
+
         cfg = {
             # 分别开启 HTTP / SOCKS，避免只有 mixed 导致 UDP/部分应用走不了 SOCKS
             "port": int(http_port),
@@ -14244,7 +14340,7 @@ class App(ctk.CTk):
             "unified-delay": False,
             "tcp-concurrent": True,
             "profile": {"store-selected": True, "store-fake-ip": True},
-            "find-process-mode": "off",
+            "find-process-mode": "always",
             "keep-alive-interval": 15,
             "geodata-mode": True,
             "geo-auto-update": False,
@@ -14729,8 +14825,9 @@ class App(ctk.CTk):
             self.singbox_process = None
 
     def _restart_proxy_quick(self):
-        """运行中换节点：保持系统代理与端口，只热替换核心进程。"""
+        # 运行中换节点：保持系统代理与端口，只热替换核心
         self._restarting = True
+        self._hot_swap = True
         try:
             import time as _t
             self._restarting_ts = _t.time()
@@ -14742,6 +14839,7 @@ class App(ctk.CTk):
             pass
         if not getattr(self, "current_node", None):
             self._restarting = False
+            self._hot_swap = False
             return
         try:
             self._kill_our_core_processes()
@@ -14749,23 +14847,20 @@ class App(ctk.CTk):
             pass
         try:
             import time as _t
-            _t.sleep(0.15)
-        except Exception:
-            pass
-        try:
-            self.is_running = False
+            _t.sleep(0.08)
         except Exception:
             pass
         try:
             self.start_proxy()
         except Exception as ex:
             try:
-                self.log("热切换失败：%s" % ex)
+                self.log("操作：热切换失败：%s" % ex)
             except Exception:
                 pass
         try:
             self._restarting = False
             self._restarting_ts = 0
+            self._hot_swap = False
         except Exception:
             pass
 
@@ -14774,6 +14869,12 @@ class App(ctk.CTk):
         """启动后检查核心是否仍在运行；异常退出时提示（不自动反复弹窗）。"""
         if not getattr(self, "is_running", False):
             return
+        try:
+            if not getattr(self, "_node_traffic_tick_on", False):
+                self._node_traffic_tick_on = True
+                self.after(2000, self._tick_node_traffic)
+        except Exception:
+            pass
         dead = False
         try:
             xp = getattr(self, "xray_process", None)
@@ -15474,17 +15575,26 @@ class App(ctk.CTk):
                 self._manual_node_lock = True
         except Exception:
             pass
-        self.log("---------- 开始启动 ----------")
-        # 仅清理本软件残留核心（按路径过滤，绝不误杀 v2rayN），并尽量缩短等待
+        hot = bool(getattr(self, "_hot_swap", False) or getattr(self, "_restarting", False))
+        if hot:
+            self.log("操作：热切换节点（保持系统代理）")
+        else:
+            self.log("---------- 开始启动 ----------")
         try:
             self._kill_our_core_processes()
         except Exception:
             pass
-        try:
-            self._free_local_ports([10808, 10809, 20808, 20809])
-            time.sleep(0.25)
-        except Exception:
-            pass
+        if not hot:
+            try:
+                self._free_local_ports([10808, 10809, 20808, 20809])
+                time.sleep(0.12)
+            except Exception:
+                pass
+        else:
+            try:
+                time.sleep(0.05)
+            except Exception:
+                pass
         prefer_sp, prefer_hp = 10808, 10809
         try:
             # 若本会话已因占用切到 20808/20809，换节点时保持，直到停止/退出
