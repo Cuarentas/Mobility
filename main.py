@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.20"
+APP_VERSION = "0.30.21"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1253,11 +1253,18 @@ def parse_clash_proxies(text: str) -> list:
             elif ip6_f and not is_private_ip(ip6_f):
                 addr = ip6_f
 
+            # 最终仍是内网占位则用公网 ip 覆盖，保证测速有目标
+            if is_private_ip(addr) and public_v4:
+                addr = public_v4[0]
+            if is_private_ip(addr) and public_v6:
+                addr = public_v6[0]
+            if not port_i:
+                port_i = 443
             node = {
                 "protocol": "masque",
                 "name": name,
                 "address": addr,
-                "port": port_i,
+                "port": port_i or 443,
                 "private_key": fields.get("private-key") or fields.get("private_key") or "",
                 "public_key": fields.get("public-key") or fields.get("public_key") or "",
                 "ip": ip_f or (public_v4[0] if public_v4 else ""),
@@ -1730,7 +1737,7 @@ def is_private_ip(host: str) -> bool:
 
 
 def extract_hosts_from_node(node: dict) -> list:
-    """从节点字段/名称中提取可测速主机（IPv4/IPv6/域名），清洗脏数据。"""
+    """从节点字段/名称中提取可测速主机（IPv4 优先），MASQUE 会从 name/ip 挖公网 IP。"""
     hosts = []
     seen = set()
 
@@ -1750,7 +1757,7 @@ def extract_hosts_from_node(node: dict) -> list:
             h = h.split("%")[0].strip()
             if not h or len(h) < 3:
                 continue
-            if h.lower() in ("http", "https", "ws", "wss", "tcp", "udp", "tls", "ma", "masque"):
+            if h.lower() in ("http", "https", "ws", "wss", "tcp", "udp", "tls", "ma", "masque", "cloudflare"):
                 continue
             if is_private_ip(h):
                 continue
@@ -1765,17 +1772,27 @@ def extract_hosts_from_node(node: dict) -> list:
 
     if not isinstance(node, dict):
         return hosts
-    for k in ("ip", "address", "server", "ipv6", "servername", "hostname"):
+    # 优先 ip 字段（MASQUE 真实入口常在此）
+    for k in ("ip", "address", "server", "servername", "hostname", "ipv6"):
         _add(node.get(k))
     try:
-        blob = " ".join(str(node.get(k) or "") for k in ("name", "uri", "_label", "host", "sni"))
+        blob = " ".join(str(node.get(k) or "") for k in ("name", "uri", "_label", "host", "sni", "remark"))
         for m in re.finditer(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", blob):
             _add(m.group(1))
         for m in re.finditer(r"\b((?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4})\b", blob):
             _add(m.group(1))
     except Exception:
         pass
-    return hosts
+    # IPv4 优先，避免无路由 IPv6 拖成全超时
+    v4, v6, other = [], [], []
+    for h in hosts:
+        if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", h):
+            v4.append(h)
+        elif ":" in h and not any(c.isalpha() for c in h.replace(":", "")):
+            v6.append(h)
+        else:
+            other.append(h)
+    return v4 + other + v6
 
 
 
@@ -11896,24 +11913,56 @@ class App(ctk.CTk):
                     return i, None
                 if getattr(self, "_halt_actions", False):
                     return i, None
+                proto = str(node.get("protocol") or "").lower().strip()
                 try:
                     p0 = int(node.get("port") or 0)
                 except Exception:
                     p0 = 0
+                # MASQUE / Hy2 / TUIC 默认 443
+                if p0 <= 0 and proto in ("masque", "hysteria2", "hy2", "tuic", "hysteria"):
+                    p0 = 443
                 hosts = extract_hosts_from_node(node)
+                if not hosts:
+                    # 兜底：address 非内网也试
+                    addr = str(node.get("address") or node.get("ip") or "").strip().strip("[]")
+                    if addr and not is_private_ip(addr):
+                        hosts = [addr]
                 if not hosts or p0 <= 0:
                     return i, None
-                # 仅测节点自身 host:port 一次，避免多端口拖到 90s+
                 to = float(timeout) if timeout else 3.0
-                if to > 3.0:
-                    to = 3.0
+                if to > 4.0:
+                    to = 4.0
                 if to < 1.5:
                     to = 1.5
-                try:
-                    ms = tcp_ping(hosts[0], p0, timeout=to)
-                except Exception:
-                    ms = None
-                return i, (int(ms) if ms is not None else None)
+                # MASQUE 稍放宽
+                if proto == "masque" and to < 3.0:
+                    to = 3.0
+                ms = None
+                ports = [p0]
+                if proto == "masque":
+                    for extra in (443, 8443):
+                        if extra not in ports:
+                            ports.append(extra)
+                # 最多试 3 个 host × 端口，先 TCP
+                for h in hosts[:3]:
+                    for pt in ports:
+                        try:
+                            ms = tcp_ping(h, pt, timeout=to)
+                        except Exception:
+                            ms = None
+                        if ms is not None:
+                            return i, int(ms)
+                # UDP 协议：TCP 失败后再 UDP 探测
+                if proto in ("masque", "hysteria2", "hy2", "tuic", "wireguard", "wg", "anytls", "hysteria"):
+                    for h in hosts[:2]:
+                        for pt in ports[:2]:
+                            try:
+                                ms = udp_probe(h, pt, timeout=min(to, 2.5))
+                            except Exception:
+                                ms = None
+                            if ms is not None:
+                                return i, int(ms)
+                return i, None
             except Exception:
                 return i, None
 
