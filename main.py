@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.19"
+APP_VERSION = "0.30.20"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -10056,6 +10056,7 @@ class App(ctk.CTk):
             return False
         kw = kw.lower().strip()
         proto = str(n.get("protocol") or "").lower().strip()
+        # 协议别名：只按协议精确匹配，避免 ss 命中名称/地址里的子串
         proto_map = {
             "vless": ("vless",),
             "vmess": ("vmess",),
@@ -10065,21 +10066,21 @@ class App(ctk.CTk):
             "socks": ("socks", "socks5", "socks4"),
             "hysteria2": ("hysteria2", "hy2", "hysteria"),
             "hy2": ("hysteria2", "hy2", "hysteria"),
+            "hysteria": ("hysteria2", "hy2", "hysteria"),
             "tuic": ("tuic",),
             "wireguard": ("wireguard", "wg"),
             "wg": ("wireguard", "wg"),
             "anytls": ("anytls",),
             "masque": ("masque",),
         }
-        if kw in proto_map and proto in proto_map[kw]:
-            return True
+        if kw in proto_map:
+            return proto in proto_map[kw]
         if kw == proto:
             return True
-        blob = "%s %s %s %s %s %s %s %s" % (
+        blob = "%s %s %s %s %s %s %s" % (
             n.get("name") or "",
             n.get("_label") or "",
             n.get("address") or "",
-            proto,
             n.get("network") or "",
             n.get("type") or "",
             n.get("_group") or n.get("group") or "",
@@ -16252,204 +16253,87 @@ class App(ctk.CTk):
                 continue
 
     def on_closing(self):
-        # 先结束界面，后台清理，避免长时间「未响应」
+        """快速退出：先杀核心+还原代理，立即 destroy，再 os._exit 释放文件锁。"""
         try:
             self._halt_actions = True
+            self.is_running = False
+            self._force_quit = True
         except Exception:
             pass
+        # 关闭到托盘（未强制退出时）
         try:
-            self.withdraw()
+            force = bool(getattr(self, "_force_quit", False))
+            # 注意：上方已置 True，托盘逻辑用参数区分
         except Exception:
-            pass
-        def _cleanup():
-            # 快速路径：先杀本进程核心并还原系统代理，避免 stop_proxy 长等待影响退出
-            try:
-                self.is_running = False
-            except Exception:
-                pass
-            try:
-                self._kill_our_core_processes()
-            except Exception:
-                pass
-            try:
-                for attr in ("xray_process", "singbox_process", "mihomo_process", "hysteria_process"):
-                    proc = getattr(self, attr, None)
-                    if proc is not None:
+            force = True
+        # 重新读取：若用户点的是窗口关闭且开启了 close_to_tray，且不是托盘「退出」
+        try:
+            from_tray_quit = bool(getattr(self, "_quit_from_tray", False))
+            if (not from_tray_quit) and getattr(self, "close_to_tray", False) and TRAY_AVAILABLE and getattr(self, "tray_icon", None) is not None:
+                try:
+                    st = str(self.state())
+                except Exception:
+                    st = ""
+                if st not in ("iconic", "withdrawn"):
+                    try:
+                        self.save_settings()
+                    except Exception:
+                        pass
+                    try:
+                        self.withdraw()
+                    except Exception:
                         try:
-                            if proc.poll() is None:
-                                proc.kill()
+                            self.iconify()
                         except Exception:
                             pass
-                        try:
-                            setattr(self, attr, None)
-                        except Exception:
-                            pass
-            except Exception:
-                pass
-            try:
-                self._ports_temporarily_switched = False
-                self.socks_port = 10808
-                self.http_port = 10809
-            except Exception:
-                pass
-            try:
-                self._free_local_ports([10808, 10809, 20808, 20809])
-            except Exception:
-                pass
-            try:
-                self.restore_proxy_backup()
-            except Exception:
-                try:
-                    self.set_system_proxy(False)
-                except Exception:
-                    pass
-            try:
-                self._force_clear_our_proxy_if_stale()
-            except Exception:
-                pass
-            # 二次确认：若仍指向本软件端口则强制关闭系统代理
-            try:
-                reg = self._read_proxy_reg()
-                v = (reg.get("ProxyServer") or "").lower().replace(" ", "")
-                ours = ("127.0.0.1:10808", "127.0.0.1:10809", "127.0.0.1:20808", "127.0.0.1:20809")
-                if any(x in v for x in ours):
-                    import winreg
-                    key_path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
-                    k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_ALL_ACCESS)
-                    winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, 0)
+                    return
+        except Exception:
+            pass
+
+        # --- 真正退出：同步最短路径 ---
+        try:
+            self._kill_our_core_processes()
+        except Exception:
+            pass
+        try:
+            for attr in ("xray_process", "singbox_process", "mihomo_process", "hysteria_process"):
+                proc = getattr(self, attr, None)
+                if proc is not None:
                     try:
-                        winreg.DeleteValue(k, "ProxyServer")
+                        if proc.poll() is None:
+                            proc.kill()
                     except Exception:
                         pass
                     try:
-                        winreg.CloseKey(k)
+                        setattr(self, attr, None)
                     except Exception:
                         pass
-            except Exception:
-                pass
-            try:
-                self._notify_proxy_change()
-            except Exception:
-                pass
-            try:
-                import time as _t
-                _t.sleep(0.05)
-                self._notify_proxy_change()
-            except Exception:
-                pass
-            try:
-                bp = self._proxy_backup_path()
-                if bp.exists():
-                    bp.unlink()
-                self._proxy_backup = None
-            except Exception:
-                pass
-            try:
-                # 再还原一次并通知，防止竞态
-                self.restore_proxy_backup()
-                self._notify_proxy_change()
-            except Exception:
-                pass
-            try:
-                self._force_clear_our_proxy_if_stale()
-            except Exception:
-                pass
-            try:
-                bp = self._proxy_backup_path()
-                if bp.exists():
-                    bp.unlink()
-                self._proxy_backup = None
-            except Exception:
-                pass
-            try:
-                import keyboard
-                keyboard.unhook_all_hotkeys()
-            except Exception:
-                pass
-            try:
-                if getattr(self, "tray_icon", None) is not None:
-                    self.tray_icon.stop()
-            except Exception:
-                pass
-            try:
-                self.after(0, self.destroy)
-            except Exception:
-                try:
-                    self.destroy()
-                except Exception:
-                    pass
-        try:
-            Thread(target=_cleanup, daemon=True).start()
-            # 快速退出：300ms 后强制销毁（清理在后台线程继续）
-            self.after(300, lambda: self.destroy())
-        except Exception:
-            try:
-                self.destroy()
-            except Exception:
-                pass
-        try:
-            flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-            try:
-                self._kill_our_core_processes()
-            except Exception:
-                pass
         except Exception:
             pass
-        # 已在托盘/最小化时再次关闭 = 真正退出（解决任务栏「关闭窗口」关不掉）
+        # 代理还原一次即可（避免多次 sleep）
         try:
-            st = str(self.state())
+            self.restore_proxy_backup()
         except Exception:
-            st = ""
-        force = bool(getattr(self, "_force_quit", False))
-        if (not force) and self.close_to_tray and TRAY_AVAILABLE and self.tray_icon is not None:
-            if st in ("iconic", "withdrawn"):
-                # 第二次关闭：退出
-                pass
-            else:
-                self.save_settings()
-                try:
-                    self.withdraw()
-                except Exception:
-                    try:
-                        self.iconify()
-                    except Exception:
-                        pass
-                self.log("已最小化到系统托盘（再点一次关闭或托盘「退出」可结束进程）")
-                return
-        # 真正退出
-        try:
-            self.stop_proxy()
-        except Exception:
-            pass
-        try:
-            self.stop_mihomo()
-        except Exception:
-            pass
-        try:
-            self.stop_singbox()
-        except Exception:
-            pass
-        # 1) 先还原进入本软件前的代理备份
-        for _ in range(2):
             try:
-                self.restore_proxy_backup()
+                self.set_system_proxy(False)
             except Exception:
                 pass
-            try:
-                self._notify_proxy_change()
-            except Exception:
-                pass
-            try:
-                time.sleep(0.08)
-            except Exception:
-                pass
-        # 2) 若仍指向本软件端口，强制清除（防止 v2rayN 测速全 -1）
         try:
-            self.force_clear_stale_proxy()
+            self._force_clear_our_proxy_if_stale()
         except Exception:
-            pass
+            try:
+                self.force_clear_stale_proxy()
+            except Exception:
+                pass
         try:
             self._notify_proxy_change()
+        except Exception:
+            pass
+        try:
+            bp = self._proxy_backup_path()
+            if bp is not None and bp.exists():
+                bp.unlink()
+            self._proxy_backup = None
         except Exception:
             pass
         try:
@@ -16457,18 +16341,42 @@ class App(ctk.CTk):
         except Exception:
             pass
         try:
-            self.cleanup_logs_on_exit()
+            import keyboard
+            keyboard.unhook_all_hotkeys()
         except Exception:
             pass
         try:
-            if self.tray_icon is not None:
+            if getattr(self, "tray_icon", None) is not None:
                 self.tray_icon.stop()
+                self.tray_icon = None
+        except Exception:
+            pass
+        # 关闭可能占用目录的日志句柄
+        try:
+            for attr in ("_log_fp", "app_log_fp", "_file_log_fp"):
+                fp = getattr(self, attr, None)
+                if fp is not None:
+                    try:
+                        fp.close()
+                    except Exception:
+                        pass
+                    try:
+                        setattr(self, attr, None)
+                    except Exception:
+                        pass
         except Exception:
             pass
         try:
             self.destroy()
         except Exception:
             pass
+        # 强制结束进程，避免任务栏驻留 / 目录占用
+        try:
+            import os as _os
+            _os._exit(0)
+        except Exception:
+            pass
+
 
 
 def ensure_single_instance() -> bool:
