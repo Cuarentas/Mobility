@@ -1,4 +1,5 @@
 import customtkinter as ctk
+import tkinter as tk
 import subprocess
 import sys
 import os
@@ -74,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.11"
+APP_VERSION = "0.30.12"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -902,29 +903,70 @@ def parse_link(link: str) -> dict | None:
 
 
 def parse_subscription_content(content: str) -> list[dict]:
-    content = content.strip()
+    content = (content or "").strip()
+    if not content:
+        return []
+    if content.startswith("\ufeff"):
+        content = content.lstrip("\ufeff")
     nodes = []
+    seen = set()
+    schemes = (
+        "vmess://", "vless://", "trojan://", "ss://", "ssr://",
+        "socks://", "socks5://", "socks4://",
+        "hysteria2://", "hy2://", "hysteria://",
+        "tuic://", "anytls://", "wg://", "wireguard://",
+    )
+    link_re = re.compile(
+        r"(?:vmess|vless|trojan|ssr?|socks5?|socks4?|hysteria2?|hy2|tuic|anytls|wireguard|wg)://[^\s<>\"'\]\)]+",
+        re.IGNORECASE,
+    )
+
+    def _add(link: str):
+        link = (link or "").strip().strip("'\"<>")
+        if not link or link in seen:
+            return
+        # ssr 暂不支持解析，跳过
+        if link.lower().startswith("ssr://"):
+            return
+        node = parse_link(link)
+        if node and node.get("address"):
+            seen.add(link)
+            nodes.append(node)
+
+    # 整段 base64 订阅
     try:
         decoded = b64_decode(content)
-        if "://" in decoded:
+        if decoded and ("://" in decoded or "\n" in decoded):
             content = decoded
     except Exception:
         pass
 
     for line in content.splitlines():
         line = line.strip()
-        if not line:
+        if not line or line.startswith(("#", ";", "//")):
             continue
-        if not line.startswith(("vmess://", "vless://", "trojan://", "ss://", "socks://", "socks5://", "socks4://", "hysteria2://", "hy2://", "tuic://", "anytls://", "wg://", "wireguard://")):
-            try:
-                inner = b64_decode(line).strip()
-                if inner.startswith(("vmess://", "vless://", "trojan://", "ss://", "socks://", "socks5://", "socks4://", "hysteria2://", "hy2://", "tuic://", "anytls://", "wg://", "wireguard://")):
-                    line = inner
-            except Exception:
+        if any(s in line.lower() for s in ("vmess://", "vless://", "trojan://", "ss://", "socks://", "hy2://", "hysteria", "tuic://", "anytls://", "wg://", "wireguard://")):
+            for m in link_re.finditer(line):
+                _add(m.group(0))
+            continue
+        try:
+            inner = b64_decode(line).strip()
+            if not inner:
                 continue
-        node = parse_link(line)
-        if node and node.get("address"):
-            nodes.append(node)
+            if "://" in inner:
+                for m in link_re.finditer(inner):
+                    _add(m.group(0))
+                if not any(True for _ in link_re.finditer(inner)):
+                    for sub in inner.splitlines():
+                        sub = sub.strip()
+                        if sub.lower().startswith(schemes):
+                            _add(sub)
+        except Exception:
+            continue
+
+    if not nodes:
+        for m in link_re.finditer(content):
+            _add(m.group(0))
     return nodes
 
 
@@ -1433,6 +1475,15 @@ def parse_nodes_any(text: str) -> list:
         i = text.find("{")
         if i >= 0:
             nodes = parse_json_nodes(text[i:])
+            if nodes:
+                return nodes
+    except Exception:
+        pass
+    # 最后兜底：全文正则抠链接
+    try:
+        nodes = parse_subscription_content(text)
+        if nodes:
+            return nodes
     except Exception:
         pass
     return nodes
@@ -2491,7 +2542,7 @@ class App(ctk.CTk):
         )
         self.search_box.grid(row=0, column=0, sticky="ew", padx=(0, 8), pady=(0, 6))
         self.search_box.grid_propagate(False)
-        self.filter_var = tk.StringVar(value="")
+        self.filter_var = __import__("tkinter").StringVar(value="")
         self.filter_entry = ctk.CTkEntry(
             self.search_box, height=28, border_width=0,
             fg_color="transparent", placeholder_text="搜索节点",
@@ -5346,8 +5397,15 @@ class App(ctk.CTk):
             return
         nodes = parse_nodes_any(raw)
         if not nodes:
-            self.log("未能从文件解析出节点（请确认是 Clash/URI/JSON/Surge 等文本格式）")
+            # 再试一次：仅按订阅 URI 行解析
+            try:
+                nodes = parse_subscription_content(raw)
+            except Exception:
+                nodes = []
+        if not nodes:
+            self.log("未能从文件解析出节点（支持：vmess/vless/trojan/ss/socks/hy2/tuic 等 URI、Clash YAML、JSON）")
             return
+        self.log("从文件解析到 %d 个节点" % len(nodes))
         group_name = normalize_group_name(Path(path).stem[:24], local=True)
         for n in nodes:
             if isinstance(n, dict):
