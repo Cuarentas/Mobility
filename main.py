@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.16"
+APP_VERSION = "0.30.17"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2544,29 +2544,24 @@ class App(ctk.CTk):
             font=_field_font,
         )
         self.filter_entry.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=2)
-        self.search_go_btn = ctk.CTkButton(
-            self.search_box, text="搜索", width=44, height=26, corner_radius=4,
-            fg_color=("#3B82F6", "#2563EB"), hover_color=("#2563EB", "#1D4ED8"),
-            text_color="#FFFFFF", font=("Microsoft YaHei UI", 11),
-            command=self.apply_node_filter,
-        )
-        self.search_go_btn.pack(side="right", padx=(0, 4), pady=2)
         self.clear_search_btn = ctk.CTkButton(
             self.search_box, text="×", width=28, height=26, corner_radius=4,
             fg_color=("#E2E8F0", "#475569"), hover_color=("#CBD5E1", "#64748B"),
             text_color=("#0F172A", "#F8FAFC"), font=("Microsoft YaHei UI", 14),
-            command=self.clear_node_filter,
+            command=lambda: self.clear_node_filter(),
         )
-        self.clear_search_btn.pack(side="right", padx=(0, 2), pady=2)
+        self.clear_search_btn.pack(side="right", padx=(2, 4), pady=2)
+        def _bind_search_keys(entry_widget):
+            try:
+                entry_widget.bind("<Return>", lambda e: self.apply_node_filter())
+                entry_widget.bind("<KP_Enter>", lambda e: self.apply_node_filter())
+                entry_widget.bind("<Escape>", lambda e: self.clear_node_filter())
+            except Exception:
+                pass
         try:
-            self.filter_entry.bind("<Return>", lambda e: self.apply_node_filter())
-            self.filter_entry.bind("<KP_Enter>", lambda e: self.apply_node_filter())
-            self.filter_entry.bind("<Escape>", lambda e: self.clear_node_filter())
+            _bind_search_keys(self.filter_entry)
             if getattr(self.filter_entry, "_entry", None) is not None:
-                ent = self.filter_entry._entry
-                ent.bind("<Return>", lambda e: self.apply_node_filter())
-                ent.bind("<KP_Enter>", lambda e: self.apply_node_filter())
-                ent.bind("<Escape>", lambda e: self.clear_node_filter())
+                _bind_search_keys(self.filter_entry._entry)
         except Exception:
             pass
         try:
@@ -9946,15 +9941,15 @@ class App(ctk.CTk):
         fe = getattr(self, "filter_entry", None)
         if fe is None:
             return ""
-        try:
-            txt = (fe.get() or "").strip()
-        except Exception:
-            txt = ""
-        if not txt:
+        for getter in (
+            lambda: fe.get(),
+            lambda: (getattr(fe, "_entry", None).get() if getattr(fe, "_entry", None) else ""),
+        ):
             try:
-                ent = getattr(fe, "_entry", None)
-                if ent is not None:
-                    txt = (ent.get() or "").strip()
+                v = (getter() or "").strip()
+                if v:
+                    txt = v
+                    break
             except Exception:
                 pass
         if txt in ("搜索节点", "节点搜索", "🔍 搜索节点", "🔍搜索节点"):
@@ -9966,15 +9961,27 @@ class App(ctk.CTk):
             return True
         if not isinstance(n, dict):
             return False
-        kw = kw.lower()
-        proto = str(n.get("protocol") or "").lower()
-        if kw == proto or (kw == "ss" and proto in ("ss", "shadowsocks")) or (kw == "shadowsocks" and proto in ("ss", "shadowsocks")):
+        kw = kw.lower().strip()
+        proto = str(n.get("protocol") or "").lower().strip()
+        # 类型精确匹配
+        proto_map = {
+            "vless": ("vless",),
+            "vmess": ("vmess",),
+            "trojan": ("trojan",),
+            "ss": ("ss", "shadowsocks"),
+            "shadowsocks": ("ss", "shadowsocks"),
+            "socks": ("socks", "socks5", "socks4"),
+            "hysteria2": ("hysteria2", "hy2", "hysteria"),
+            "hy2": ("hysteria2", "hy2", "hysteria"),
+            "tuic": ("tuic",),
+            "wireguard": ("wireguard", "wg"),
+            "wg": ("wireguard", "wg"),
+            "anytls": ("anytls",),
+            "masque": ("masque",),
+        }
+        if kw in proto_map and proto in proto_map[kw]:
             return True
-        if kw == "vless" and proto == "vless":
-            return True
-        if kw == "vmess" and proto == "vmess":
-            return True
-        if kw == "trojan" and proto == "trojan":
+        if kw == proto:
             return True
         blob = "%s %s %s %s %s %s %s %s" % (
             n.get("name") or "",
@@ -9988,68 +9995,121 @@ class App(ctk.CTk):
         )
         return kw in blob.lower()
 
+    def _fill_tree_nodes(self, nodes_list):
+        """把给定节点列表写入 Treeview（搜索专用，路径简单可靠）。"""
+        tree = getattr(self, "node_tree", None)
+        if tree is None:
+            return 0
+        try:
+            tree.delete(*tree.get_children())
+        except Exception:
+            pass
+        self._tree_iid_node = {}
+        self._node_tree_iids = {}
+        count = 0
+        for n in nodes_list or []:
+            if not isinstance(n, dict):
+                continue
+            try:
+                proto = str(n.get("protocol") or "").upper() or "-"
+                name = str(n.get("name") or "")
+                addr = str(n.get("address") or "")
+                try:
+                    port_s = str(int(n.get("port") or 0) or "")
+                except Exception:
+                    port_s = str(n.get("port") or "")
+                net = str(n.get("network") or n.get("type") or "-")
+                grp = str(n.get("_group") or n.get("group") or "")[:18]
+                lat = n.get("latency")
+                if isinstance(lat, int) and lat >= 0:
+                    delay = "%d ms" % lat
+                elif lat == -1:
+                    delay = "超时"
+                else:
+                    delay = "-"
+                traf = "-"
+                try:
+                    b = int(n.get("traffic") or n.get("total_bytes") or 0)
+                    if b >= 1048576:
+                        traf = "%.2f MB" % (b / 1048576.0)
+                    elif b >= 1024:
+                        traf = "%.1f KB" % (b / 1024.0)
+                    elif b > 0:
+                        traf = "%d B" % b
+                except Exception:
+                    pass
+                iid = "s:%d" % count
+                vals = (proto, name, addr, port_s, net, grp, delay, traf)
+                tree.insert("", "end", iid=iid, values=vals)
+                self._tree_iid_node[iid] = n
+                count += 1
+            except Exception:
+                continue
+        return count
+
     def apply_node_filter(self):
         kw = self._get_search_keyword()
         self.filter_text = kw
         try:
-            self._last_refresh_ts = 0
-            self._suspend_ui_refresh = False
-            self._refreshing_list = False
-            self._restoring_window = False
-            self._switching_node = False
-        except Exception:
-            pass
-        try:
-            self._refresh_node_list_impl(keep_selection=True, resort=False)
+            all_nodes = list(self.nodes or [])
+            if kw:
+                shown = [n for n in all_nodes if self._node_matches_keyword(n, kw)]
+            else:
+                shown = all_nodes
+            n = self._fill_tree_nodes(shown)
+            self.log("操作：搜索「%s」→ %d 条" % (kw if kw else "*", n))
         except Exception as ex:
             try:
-                self.log("搜索失败：%s" % ex)
+                self.log("操作：搜索失败：%s" % ex)
             except Exception:
                 pass
-            return
-        try:
-            tree = getattr(self, "node_tree", None)
-            n = len(list(tree.get_children())) if tree is not None else 0
-            if kw:
-                self.log("搜索「%s」→ %d 条" % (kw, n))
-            else:
-                self.log("搜索关键字为空，显示全部")
-        except Exception:
-            pass
 
     def clear_node_filter(self):
         fe = getattr(self, "filter_entry", None)
+        # 强制清空 CTkEntry 文本
         if fe is not None:
             try:
-                fe.delete(0, "end")
+                fe.configure(state="normal")
             except Exception:
                 pass
+            for _ in range(2):
+                try:
+                    fe.delete(0, "end")
+                except Exception:
+                    pass
+                try:
+                    ent = getattr(fe, "_entry", None)
+                    if ent is not None:
+                        ent.delete(0, "end")
+                        try:
+                            ent.insert(0, "")
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
             try:
-                ent = getattr(fe, "_entry", None)
-                if ent is not None:
-                    ent.delete(0, "end")
+                # 部分 CTk 版本用 placeholder 状态，重置一次
+                fe.configure(placeholder_text="🔍 搜索节点")
             except Exception:
                 pass
         self.filter_text = ""
         try:
+            # 恢复完整分组列表
             self._last_refresh_ts = 0
             self._suspend_ui_refresh = False
             self._refreshing_list = False
             self._restoring_window = False
-        except Exception:
-            pass
-        try:
             self._refresh_node_list_impl(keep_selection=True, resort=False)
+            self.log("操作：已清除搜索过滤")
         except Exception as ex:
             try:
-                self.log("清除搜索失败：%s" % ex)
+                n = self._fill_tree_nodes(list(self.nodes or []))
+                self.log("操作：已清除搜索（回退刷新 %d）" % n)
             except Exception:
-                pass
-            return
-        try:
-            self.log("已清除搜索过滤")
-        except Exception:
-            pass
+                try:
+                    self.log("操作：清除搜索失败：%s" % ex)
+                except Exception:
+                    pass
 
 
     def on_lan_option(self):
