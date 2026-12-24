@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.15"
+APP_VERSION = "0.30.16"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2455,12 +2455,6 @@ class App(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
 
         try:
-            self.bind("<Map>", self._on_window_map, add="+")
-            self.bind("<Unmap>", self._on_window_unmap, add="+")
-            self.bind("<Visibility>", self._on_window_visibility, add="+")
-        except Exception:
-            pass
-        try:
             self.update_idletasks()
         except Exception:
             pass
@@ -2550,15 +2544,29 @@ class App(ctk.CTk):
             font=_field_font,
         )
         self.filter_entry.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=2)
+        self.search_go_btn = ctk.CTkButton(
+            self.search_box, text="搜索", width=44, height=26, corner_radius=4,
+            fg_color=("#3B82F6", "#2563EB"), hover_color=("#2563EB", "#1D4ED8"),
+            text_color="#FFFFFF", font=("Microsoft YaHei UI", 11),
+            command=self.apply_node_filter,
+        )
+        self.search_go_btn.pack(side="right", padx=(0, 4), pady=2)
         self.clear_search_btn = ctk.CTkButton(
-            self.search_box, text="×", width=26, height=26, corner_radius=4,
-            fg_color="transparent", hover_color=("#E2E8F0", "#334155"),
-            text_color=("#64748B", "#94A3B8"),
+            self.search_box, text="×", width=28, height=26, corner_radius=4,
+            fg_color=("#E2E8F0", "#475569"), hover_color=("#CBD5E1", "#64748B"),
+            text_color=("#0F172A", "#F8FAFC"), font=("Microsoft YaHei UI", 14),
             command=self.clear_node_filter,
         )
-        self.clear_search_btn.pack(side="right", padx=(0, 4), pady=2)
+        self.clear_search_btn.pack(side="right", padx=(0, 2), pady=2)
         try:
-            self.clear_search_btn.bind("<Button-1>", lambda e: self.clear_node_filter())
+            self.filter_entry.bind("<Return>", lambda e: self.apply_node_filter())
+            self.filter_entry.bind("<KP_Enter>", lambda e: self.apply_node_filter())
+            self.filter_entry.bind("<Escape>", lambda e: self.clear_node_filter())
+            if getattr(self.filter_entry, "_entry", None) is not None:
+                ent = self.filter_entry._entry
+                ent.bind("<Return>", lambda e: self.apply_node_filter())
+                ent.bind("<KP_Enter>", lambda e: self.apply_node_filter())
+                ent.bind("<Escape>", lambda e: self.clear_node_filter())
         except Exception:
             pass
         try:
@@ -9183,95 +9191,16 @@ class App(ctk.CTk):
 
 
     def _on_window_map(self, event=None):
-        """最小化还原：withdraw/deiconify 循环修复 CTk 黑屏（不对启动时的 Map 动手）。"""
-        try:
-            if event is not None and getattr(event, "widget", None) is not self:
-                return
-        except Exception:
-            return
-        if not getattr(self, "_ui_ready", False):
-            return
-        if not getattr(self, "_was_iconic", False):
-            return
-        if getattr(self, "_map_busy", False):
-            return
-        self._map_busy = True
-        try:
-            self._suspend_ui_refresh = False
-        except Exception:
-            pass
-
-        def _fix():
-            try:
-                # 关键完整窗口再显示，避免 CTk 缓冲残留黑帧
-                try:
-                    geo = self.geometry()
-                except Exception:
-                    geo = "980x780"
-                try:
-                    self.withdraw()
-                except Exception:
-                    pass
-                try:
-                    self.deiconify()
-                    self.state("normal")
-                    self.geometry(geo)
-                    self.lift()
-                    self.focus_force()
-                except Exception:
-                    pass
-                try:
-                    self.update_idletasks()
-                    self.update()
-                except Exception:
-                    pass
-                try:
-                    tree = getattr(self, "node_tree", None)
-                    if tree is not None:
-                        tree.update_idletasks()
-                except Exception:
-                    pass
-            finally:
-                try:
-                    self._was_iconic = False
-                    self._map_busy = False
-                except Exception:
-                    pass
-
-        try:
-            self.after(20, _fix)
-        except Exception:
-            self._map_busy = False
-            self._was_iconic = False
+        return
 
     def _force_window_repaint(self):
-        try:
-            self.deiconify()
-            self.state("normal")
-            self.lift()
-            self.update_idletasks()
-        except Exception:
-            pass
+        return
 
     def _on_window_visibility(self, event=None):
         return
 
     def _on_window_unmap(self, event=None):
-        try:
-            if event is not None and getattr(event, "widget", None) is not self:
-                return
-        except Exception:
-            pass
-        try:
-            # 任务栏最小化
-            if str(self.state() or "") == "iconic":
-                self._was_iconic = True
-        except Exception:
-            try:
-                self._was_iconic = True
-            except Exception:
-                pass
-
+        return
 
 
     def tray_show_window(self, icon=None, item=None):
@@ -10013,29 +9942,55 @@ class App(ctk.CTk):
             pass
 
     def _get_search_keyword(self) -> str:
-        """从搜索框读取关键字（兼容 CTkEntry 内部 _entry）。"""
         txt = ""
         fe = getattr(self, "filter_entry", None)
-        if fe is not None:
-            for getter in (
-                lambda: fe.get(),
-                lambda: getattr(fe, "_entry", None).get() if getattr(fe, "_entry", None) else "",
-            ):
-                try:
-                    v = (getter() or "").strip()
-                    if v:
-                        txt = v
-                        break
-                except Exception:
-                    pass
+        if fe is None:
+            return ""
+        try:
+            txt = (fe.get() or "").strip()
+        except Exception:
+            txt = ""
+        if not txt:
+            try:
+                ent = getattr(fe, "_entry", None)
+                if ent is not None:
+                    txt = (ent.get() or "").strip()
+            except Exception:
+                pass
         if txt in ("搜索节点", "节点搜索", "🔍 搜索节点", "🔍搜索节点"):
             txt = ""
         return txt
 
+    def _node_matches_keyword(self, n, kw: str) -> bool:
+        if not kw:
+            return True
+        if not isinstance(n, dict):
+            return False
+        kw = kw.lower()
+        proto = str(n.get("protocol") or "").lower()
+        if kw == proto or (kw == "ss" and proto in ("ss", "shadowsocks")) or (kw == "shadowsocks" and proto in ("ss", "shadowsocks")):
+            return True
+        if kw == "vless" and proto == "vless":
+            return True
+        if kw == "vmess" and proto == "vmess":
+            return True
+        if kw == "trojan" and proto == "trojan":
+            return True
+        blob = "%s %s %s %s %s %s %s %s" % (
+            n.get("name") or "",
+            n.get("_label") or "",
+            n.get("address") or "",
+            proto,
+            n.get("network") or "",
+            n.get("type") or "",
+            n.get("_group") or n.get("group") or "",
+            n.get("port") or "",
+        )
+        return kw in blob.lower()
+
     def apply_node_filter(self):
-        """回车后按关键字过滤节点（协议/名称/地址/分组）。"""
-        txt = self._get_search_keyword()
-        self.filter_text = txt
+        kw = self._get_search_keyword()
+        self.filter_text = kw
         try:
             self._last_refresh_ts = 0
             self._suspend_ui_refresh = False
@@ -10051,63 +10006,18 @@ class App(ctk.CTk):
                 self.log("搜索失败：%s" % ex)
             except Exception:
                 pass
-            try:
-                self.refresh_node_list(keep_selection=True, resort=False)
-            except Exception:
-                pass
-        # 若刷新后树仍无过滤，直接对 Treeview 行做一次兜底隐藏
+            return
         try:
-            if txt:
-                self._filter_tree_rows_fallback(txt)
-                tree = getattr(self, "node_tree", None)
-                n = len(tree.get_children()) if tree is not None else 0
-                self.log("搜索「%s」→ %d 条" % (txt, n))
+            tree = getattr(self, "node_tree", None)
+            n = len(list(tree.get_children())) if tree is not None else 0
+            if kw:
+                self.log("搜索「%s」→ %d 条" % (kw, n))
+            else:
+                self.log("搜索关键字为空，显示全部")
         except Exception:
             pass
 
-    def _filter_tree_rows_fallback(self, kw: str):
-        """直接按 Treeview 已显示内容过滤（兜底）。"""
-        tree = getattr(self, "node_tree", None)
-        if tree is None:
-            return
-        kw = (kw or "").strip().lower()
-        if not kw:
-            return
-        meta = getattr(self, "_tree_iid_node", None) or {}
-        keep = []
-        for iid in tree.get_children():
-            n = meta.get(iid)
-            ok = False
-            if isinstance(n, dict):
-                blob = "%s %s %s %s %s %s %s" % (
-                    n.get("name") or "",
-                    n.get("protocol") or "",
-                    n.get("address") or "",
-                    n.get("network") or "",
-                    n.get("_group") or n.get("group") or "",
-                    n.get("port") or "",
-                    n.get("remark") or "",
-                )
-                ok = kw in blob.lower()
-            if not ok:
-                try:
-                    vals = tree.item(iid, "values") or ()
-                    ok = kw in (" ".join(str(x) for x in vals)).lower()
-                except Exception:
-                    ok = False
-            if ok:
-                keep.append(iid)
-            else:
-                try:
-                    tree.detach(iid)
-                except Exception:
-                    try:
-                        tree.delete(iid)
-                    except Exception:
-                        pass
-
     def clear_node_filter(self):
-        """清空搜索框并恢复完整列表。"""
         fe = getattr(self, "filter_entry", None)
         if fe is not None:
             try:
@@ -10115,8 +10025,9 @@ class App(ctk.CTk):
             except Exception:
                 pass
             try:
-                if getattr(fe, "_entry", None) is not None:
-                    fe._entry.delete(0, "end")
+                ent = getattr(fe, "_entry", None)
+                if ent is not None:
+                    ent.delete(0, "end")
             except Exception:
                 pass
         self.filter_text = ""
@@ -10129,11 +10040,12 @@ class App(ctk.CTk):
             pass
         try:
             self._refresh_node_list_impl(keep_selection=True, resort=False)
-        except Exception:
+        except Exception as ex:
             try:
-                self.refresh_node_list(keep_selection=True, resort=False)
+                self.log("清除搜索失败：%s" % ex)
             except Exception:
                 pass
+            return
         try:
             self.log("已清除搜索过滤")
         except Exception:
@@ -10450,21 +10362,10 @@ class App(ctk.CTk):
             for n in self.nodes:
                 if kw:
                     try:
-                        blob = "%s %s %s %s %s %s %s %s %s" % (
-                            n.get("name") or "",
-                            n.get("_label") or "",
-                            n.get("address") or "",
-                            n.get("protocol") or "",
-                            n.get("network") or "",
-                            n.get("type") or "",
-                            n.get("remark") or n.get("note") or "",
-                            n.get("_group") or n.get("group") or "",
-                            n.get("port") or "",
-                        )
-                        if kw not in blob.lower():
+                        if not self._node_matches_keyword(n, kw):
                             continue
                     except Exception:
-                        pass
+                        continue
                 try:
                     nk = node_key(n)
                 except Exception:
@@ -10618,15 +10519,7 @@ class App(ctk.CTk):
                             for n in list(nodes or []):
                                 if not isinstance(n, dict):
                                     continue
-                                blob = "%s %s %s %s %s %s" % (
-                                    n.get("name") or "",
-                                    n.get("_label") or "",
-                                    n.get("address") or "",
-                                    n.get("protocol") or "",
-                                    n.get("_group") or n.get("group") or "",
-                                    n.get("port") or "",
-                                )
-                                if kw in blob.lower():
+                                if self._node_matches_keyword(n, kw):
                                     filtered.append(n)
                             groups["所有"] = filtered
                         else:
@@ -10702,12 +10595,7 @@ class App(ctk.CTk):
                         for n in list(nodes or []):
                             if not isinstance(n, dict):
                                 continue
-                            blob = "%s %s %s %s %s %s" % (
-                                n.get("name") or "", n.get("_label") or "",
-                                n.get("address") or "", n.get("protocol") or "",
-                                n.get("_group") or n.get("group") or "", n.get("port") or "",
-                            )
-                            if kw in blob.lower():
+                            if self._node_matches_keyword(n, kw):
                                 node_list.append(n)
                 else:
                     node_list = list(nodes)
@@ -10718,14 +10606,7 @@ class App(ctk.CTk):
                     for n in node_list:
                         if not isinstance(n, dict):
                             continue
-                        blob = "%s %s %s %s %s %s %s %s %s" % (
-                            n.get("name") or "", n.get("_label") or "",
-                            n.get("address") or "", n.get("protocol") or "",
-                            n.get("network") or "", n.get("type") or "",
-                            n.get("remark") or n.get("note") or "",
-                            n.get("_group") or n.get("group") or "", n.get("port") or "",
-                        )
-                        if kw in blob.lower():
+                        if self._node_matches_keyword(n, kw):
                             tmp.append(n)
                     node_list = tmp
                 try:
