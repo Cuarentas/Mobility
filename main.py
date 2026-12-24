@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.18"
+APP_VERSION = "0.30.19"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2537,18 +2537,21 @@ class App(ctk.CTk):
         )
         self.search_box.grid(row=0, column=0, sticky="ew", padx=(0, 8), pady=(0, 6))
         self.search_box.grid_propagate(False)
-        # 用 StringVar 才能稳定读写（此前 get() 读到空，日志变成「*」）
+        # StringVar 读写稳定；占位符用焦点切换模拟（CTk 绑 StringVar 后 placeholder 失效）
+        self._search_placeholder = "🔍 搜索节点"
         try:
             import tkinter as _tk
-            self.filter_var = _tk.StringVar(value="")
+            self.filter_var = _tk.StringVar(value=self._search_placeholder)
         except Exception:
             self.filter_var = None
         self._search_buf = ""
+        self._search_ph_color = ("#94A3B8", "#64748B")
+        self._search_tx_color = ("#0F172A", "#E2E8F0")
         self.filter_entry = ctk.CTkEntry(
             self.search_box, height=28, border_width=0,
             fg_color="transparent",
-            placeholder_text="🔍 搜索节点",
             font=_field_font,
+            text_color=self._search_ph_color,
             textvariable=self.filter_var if self.filter_var is not None else None,
         )
         self.filter_entry.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=2)
@@ -2591,17 +2594,54 @@ class App(ctk.CTk):
             self.clear_node_filter()
             return "break"
 
+        def _search_focus_in(_e=None):
+            try:
+                ph = getattr(self, "_search_placeholder", "🔍 搜索节点")
+                cur = ""
+                if getattr(self, "filter_var", None) is not None:
+                    cur = (self.filter_var.get() or "").strip()
+                if cur == ph or cur == "":
+                    if self.filter_var is not None:
+                        self.filter_var.set("")
+                    try:
+                        self.filter_entry.configure(text_color=self._search_tx_color)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        def _search_focus_out(_e=None):
+            try:
+                ph = getattr(self, "_search_placeholder", "🔍 搜索节点")
+                cur = ""
+                if getattr(self, "filter_var", None) is not None:
+                    cur = (self.filter_var.get() or "").strip()
+                if not cur or cur == ph:
+                    if self.filter_var is not None:
+                        self.filter_var.set(ph)
+                    self._search_buf = ""
+                    try:
+                        self.filter_entry.configure(text_color=self._search_ph_color)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
         try:
             self.filter_entry.bind("<KeyRelease>", _sync_search_buf)
             self.filter_entry.bind("<Return>", _on_search_return)
             self.filter_entry.bind("<KP_Enter>", _on_search_return)
             self.filter_entry.bind("<Escape>", _on_search_escape)
+            self.filter_entry.bind("<FocusIn>", _search_focus_in)
+            self.filter_entry.bind("<FocusOut>", _search_focus_out)
             if getattr(self.filter_entry, "_entry", None) is not None:
                 ent = self.filter_entry._entry
                 ent.bind("<KeyRelease>", _sync_search_buf)
                 ent.bind("<Return>", _on_search_return)
                 ent.bind("<KP_Enter>", _on_search_return)
                 ent.bind("<Escape>", _on_search_escape)
+                ent.bind("<FocusIn>", _search_focus_in)
+                ent.bind("<FocusOut>", _search_focus_out)
         except Exception:
             pass
         try:
@@ -10001,9 +10041,10 @@ class App(ctk.CTk):
             except Exception:
                 pass
         txt = ""
+        ph = getattr(self, "_search_placeholder", "🔍 搜索节点")
         for c in candidates:
             c = (c or "").strip()
-            if c and c not in ("🔍 搜索节点", "搜索节点", "节点搜索", "🔍搜索节点"):
+            if c and c not in (ph, "🔍 搜索节点", "搜索节点", "节点搜索", "🔍搜索节点"):
                 txt = c
                 break
         return txt
@@ -10116,19 +10157,19 @@ class App(ctk.CTk):
                 pass
 
     def clear_node_filter(self):
-        # 1) 清 StringVar（真正驱动显示）
+        # 1) 恢复占位符显示
+        ph = getattr(self, "_search_placeholder", "🔍 搜索节点")
         try:
             if getattr(self, "filter_var", None) is not None:
-                self.filter_var.set("")
+                self.filter_var.set(ph)
         except Exception:
             pass
         self._search_buf = ""
         self.filter_text = ""
-        # 2) 再清 Entry 本体
         fe = getattr(self, "filter_entry", None)
         if fe is not None:
             try:
-                fe.configure(state="normal")
+                fe.configure(state="normal", text_color=getattr(self, "_search_ph_color", ("#94A3B8", "#64748B")))
             except Exception:
                 pass
             try:
@@ -10136,9 +10177,8 @@ class App(ctk.CTk):
             except Exception:
                 pass
             try:
-                ent = getattr(fe, "_entry", None)
-                if ent is not None:
-                    ent.delete(0, "end")
+                if getattr(self, "filter_var", None) is not None:
+                    self.filter_var.set(ph)
             except Exception:
                 pass
         # 3) 恢复完整列表
