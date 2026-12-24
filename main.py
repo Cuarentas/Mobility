@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.13"
+APP_VERSION = "0.30.14"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2543,11 +2543,11 @@ class App(ctk.CTk):
         )
         self.search_box.grid(row=0, column=0, sticky="ew", padx=(0, 8), pady=(0, 6))
         self.search_box.grid_propagate(False)
-        self.filter_var = __import__("tkinter").StringVar(value="")
+        self.filter_var = None  # 不用 StringVar，否则 CTk 占位符不显示
         self.filter_entry = ctk.CTkEntry(
             self.search_box, height=28, border_width=0,
             fg_color="transparent", placeholder_text="🔍 搜索节点",
-            font=_field_font, textvariable=self.filter_var,
+            font=_field_font,
         )
         self.filter_entry.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=2)
         self.clear_search_btn = ctk.CTkButton(
@@ -9175,7 +9175,7 @@ class App(ctk.CTk):
 
 
     def _on_window_map(self, event=None):
-        """最小化还原：强制 CTk 重绘，消除黑屏。"""
+        """仅在「曾经最小化」后还原时轻量重绘，启动时不折腾。"""
         try:
             if event is not None and getattr(event, "widget", None) is not self:
                 return
@@ -9183,27 +9183,27 @@ class App(ctk.CTk):
             return
         if not getattr(self, "_ui_ready", False):
             return
+        if not getattr(self, "_was_iconic", False):
+            return
         if getattr(self, "_map_busy", False):
             return
         self._map_busy = True
         try:
             self._suspend_ui_refresh = False
-            self._restoring_window = True
         except Exception:
             pass
         try:
-            self.after(30, self._force_window_repaint)
-            self.after(150, self._force_window_repaint)
-            self.after(400, lambda: (self._force_window_repaint(), setattr(self, "_map_busy", False), setattr(self, "_restoring_window", False), setattr(self, "_was_iconic", False)))
+            self.after(40, self._force_window_repaint)
+            self.after(250, lambda: (self._force_window_repaint(), setattr(self, "_map_busy", False), setattr(self, "_was_iconic", False)))
         except Exception:
             try:
                 self._map_busy = False
-                self._restoring_window = False
+                self._was_iconic = False
             except Exception:
                 pass
 
     def _force_window_repaint(self):
-        """CTk 最小化还原黑屏专用：alpha + 外观模式闪断 + 子控件重配色。"""
+        """轻量重绘：禁止切换外观模式（会整窗变黑）。"""
         try:
             self.deiconify()
             self.state("normal")
@@ -9211,40 +9211,7 @@ class App(ctk.CTk):
         except Exception:
             pass
         try:
-            self.attributes("-alpha", 0.99)
             self.update_idletasks()
-            self.attributes("-alpha", 1.0)
-        except Exception:
-            pass
-        # 关键模式快速切换触发 CTk 全量重绘（对黑块最有效）
-        try:
-            mode = ctk.get_appearance_mode()
-            alt = "Light" if str(mode).lower() == "dark" else "Dark"
-            ctk.set_appearance_mode(alt)
-            self.update_idletasks()
-            ctk.set_appearance_mode(mode if mode in ("Light", "Dark", "System") else "System")
-            self.update_idletasks()
-        except Exception:
-            pass
-        try:
-            stack = list(self.winfo_children())
-            n = 0
-            while stack and n < 80:
-                w = stack.pop(0)
-                n += 1
-                try:
-                    if hasattr(w, "cget") and hasattr(w, "configure"):
-                        try:
-                            fc = w.cget("fg_color")
-                            w.configure(fg_color=fc)
-                        except Exception:
-                            pass
-                except Exception:
-                    pass
-                try:
-                    stack.extend(list(w.winfo_children())[:12])
-                except Exception:
-                    pass
         except Exception:
             pass
         try:
@@ -9253,32 +9220,27 @@ class App(ctk.CTk):
                 tree.update_idletasks()
         except Exception:
             pass
-        try:
-            self.update()
-        except Exception:
-            pass
 
     def _on_window_visibility(self, event=None):
-        """从任务栏点回来时 Visibility 也会触发，补一次重绘。"""
         try:
             if not getattr(self, "_ui_ready", False):
                 return
             if not getattr(self, "_was_iconic", False):
                 return
-            state = str(self.state() or "")
-            if state == "iconic":
+            if str(self.state() or "") == "iconic":
                 return
             if getattr(self, "_map_busy", False):
                 return
-            self._was_iconic = False
-            self.after(50, self._force_window_repaint)
-            self.after(200, self._force_window_repaint)
+            self.after(60, self._force_window_repaint)
         except Exception:
             pass
 
 
     def _on_window_unmap(self, event=None):
-        return
+        try:
+            self._was_iconic = True
+        except Exception:
+            pass
 
     def tray_show_window(self, icon=None, item=None):
         def _do():
@@ -12205,8 +12167,9 @@ class App(ctk.CTk):
             {"type": "field", "outboundTag": "direct", "ip": ["geoip:private"]},
             {"type": "field", "outboundTag": "direct", "domain": ["geosite:private"]},
             {"type": "field", "outboundTag": "block", "port": "443", "network": "udp"},
+            # 国内直连：即使节点挂了，国内站仍走 freedom
             {"type": "field", "outboundTag": "direct", "ip": ["geoip:cn"]},
-            {"type": "field", "outboundTag": "direct", "domain": ["geosite:cn"]},
+            {"type": "field", "outboundTag": "direct", "domain": ["geosite:cn", "regexp:.*[.]cn$", "domain:baidu.com", "domain:qq.com", "domain:weixin.qq.com", "domain:aliyun.com", "domain:taobao.com", "domain:jd.com", "domain:163.com", "domain:126.com", "domain:bilibili.com", "domain:zhihu.com", "domain:douyin.com", "domain:bytedance.com", "domain:tencent.com", "domain:huawei.com", "domain:mi.com", "domain:iqiyi.com", "domain:youku.com"]},
             {"type": "field", "outboundTag": "proxy", "network": "tcp,udp"},
         ])
         return rules
@@ -13074,7 +13037,7 @@ class App(ctk.CTk):
                 try:
                     winreg.SetValueEx(
                         internet_settings, "ProxyOverride", 0, winreg.REG_SZ,
-                        "localhost;127.*;10.*;192.168.*;<local>",
+                        "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.2*;172.3*;192.168.*;<local>",
                     )
                 except Exception:
                     pass
@@ -14660,7 +14623,19 @@ class App(ctk.CTk):
         except Exception:
             dead = False
         if dead:
-            self.log("警告：核心进程已退出，代理可能不可用（请查看日志或更换节点）")
+            self.log("警告：核心进程已退出，已临时关闭系统代理以保障国内网络可用")
+            try:
+                # 核心挂了若仍挂着系统代理，所有流量（含国内）都会失败
+                self.set_system_proxy(False)
+            except Exception:
+                try:
+                    self.restore_proxy_backup()
+                except Exception:
+                    pass
+            try:
+                self.is_running = False
+            except Exception:
+                pass
             try:
                 err = self.read_xray_error() if hasattr(self, "read_xray_error") else ""
                 if err:
