@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.30.17"
+APP_VERSION = "0.30.18"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -2537,11 +2537,19 @@ class App(ctk.CTk):
         )
         self.search_box.grid(row=0, column=0, sticky="ew", padx=(0, 8), pady=(0, 6))
         self.search_box.grid_propagate(False)
-        self.filter_var = None  # 不用 StringVar，否则 CTk 占位符不显示
+        # 用 StringVar 才能稳定读写（此前 get() 读到空，日志变成「*」）
+        try:
+            import tkinter as _tk
+            self.filter_var = _tk.StringVar(value="")
+        except Exception:
+            self.filter_var = None
+        self._search_buf = ""
         self.filter_entry = ctk.CTkEntry(
             self.search_box, height=28, border_width=0,
-            fg_color="transparent", placeholder_text="🔍 搜索节点",
+            fg_color="transparent",
+            placeholder_text="🔍 搜索节点",
             font=_field_font,
+            textvariable=self.filter_var if self.filter_var is not None else None,
         )
         self.filter_entry.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=2)
         self.clear_search_btn = ctk.CTkButton(
@@ -2551,17 +2559,49 @@ class App(ctk.CTk):
             command=lambda: self.clear_node_filter(),
         )
         self.clear_search_btn.pack(side="right", padx=(2, 4), pady=2)
-        def _bind_search_keys(entry_widget):
+
+        def _sync_search_buf(_e=None):
             try:
-                entry_widget.bind("<Return>", lambda e: self.apply_node_filter())
-                entry_widget.bind("<KP_Enter>", lambda e: self.apply_node_filter())
-                entry_widget.bind("<Escape>", lambda e: self.clear_node_filter())
+                v = ""
+                if getattr(self, "filter_var", None) is not None:
+                    v = self.filter_var.get() or ""
+                if not v:
+                    try:
+                        v = self.filter_entry.get() or ""
+                    except Exception:
+                        pass
+                if not v:
+                    try:
+                        v = self.filter_entry._entry.get() or ""
+                    except Exception:
+                        pass
+                v = (v or "").strip()
+                if v in ("🔍 搜索节点", "搜索节点", "节点搜索"):
+                    v = ""
+                self._search_buf = v
             except Exception:
                 pass
+
+        def _on_search_return(_e=None):
+            _sync_search_buf()
+            self.apply_node_filter()
+            return "break"
+
+        def _on_search_escape(_e=None):
+            self.clear_node_filter()
+            return "break"
+
         try:
-            _bind_search_keys(self.filter_entry)
+            self.filter_entry.bind("<KeyRelease>", _sync_search_buf)
+            self.filter_entry.bind("<Return>", _on_search_return)
+            self.filter_entry.bind("<KP_Enter>", _on_search_return)
+            self.filter_entry.bind("<Escape>", _on_search_escape)
             if getattr(self.filter_entry, "_entry", None) is not None:
-                _bind_search_keys(self.filter_entry._entry)
+                ent = self.filter_entry._entry
+                ent.bind("<KeyRelease>", _sync_search_buf)
+                ent.bind("<Return>", _on_search_return)
+                ent.bind("<KP_Enter>", _on_search_return)
+                ent.bind("<Escape>", _on_search_escape)
         except Exception:
             pass
         try:
@@ -9937,23 +9977,35 @@ class App(ctk.CTk):
             pass
 
     def _get_search_keyword(self) -> str:
-        txt = ""
+        """优先 StringVar / 缓冲区，避免 CTkEntry.get() 读空。"""
+        candidates = []
+        try:
+            if getattr(self, "filter_var", None) is not None:
+                candidates.append(self.filter_var.get() or "")
+        except Exception:
+            pass
+        try:
+            candidates.append(getattr(self, "_search_buf", "") or "")
+        except Exception:
+            pass
         fe = getattr(self, "filter_entry", None)
-        if fe is None:
-            return ""
-        for getter in (
-            lambda: fe.get(),
-            lambda: (getattr(fe, "_entry", None).get() if getattr(fe, "_entry", None) else ""),
-        ):
+        if fe is not None:
             try:
-                v = (getter() or "").strip()
-                if v:
-                    txt = v
-                    break
+                candidates.append(fe.get() or "")
             except Exception:
                 pass
-        if txt in ("搜索节点", "节点搜索", "🔍 搜索节点", "🔍搜索节点"):
-            txt = ""
+            try:
+                ent = getattr(fe, "_entry", None)
+                if ent is not None:
+                    candidates.append(ent.get() or "")
+            except Exception:
+                pass
+        txt = ""
+        for c in candidates:
+            c = (c or "").strip()
+            if c and c not in ("🔍 搜索节点", "搜索节点", "节点搜索", "🔍搜索节点"):
+                txt = c
+                break
         return txt
 
     def _node_matches_keyword(self, n, kw: str) -> bool:
@@ -9963,7 +10015,6 @@ class App(ctk.CTk):
             return False
         kw = kw.lower().strip()
         proto = str(n.get("protocol") or "").lower().strip()
-        # 类型精确匹配
         proto_map = {
             "vless": ("vless",),
             "vmess": ("vmess",),
@@ -9996,7 +10047,6 @@ class App(ctk.CTk):
         return kw in blob.lower()
 
     def _fill_tree_nodes(self, nodes_list):
-        """把给定节点列表写入 Treeview（搜索专用，路径简单可靠）。"""
         tree = getattr(self, "node_tree", None)
         if tree is None:
             return 0
@@ -10050,6 +10100,7 @@ class App(ctk.CTk):
     def apply_node_filter(self):
         kw = self._get_search_keyword()
         self.filter_text = kw
+        self._search_buf = kw
         try:
             all_nodes = list(self.nodes or [])
             if kw:
@@ -10065,36 +10116,33 @@ class App(ctk.CTk):
                 pass
 
     def clear_node_filter(self):
+        # 1) 清 StringVar（真正驱动显示）
+        try:
+            if getattr(self, "filter_var", None) is not None:
+                self.filter_var.set("")
+        except Exception:
+            pass
+        self._search_buf = ""
+        self.filter_text = ""
+        # 2) 再清 Entry 本体
         fe = getattr(self, "filter_entry", None)
-        # 强制清空 CTkEntry 文本
         if fe is not None:
             try:
                 fe.configure(state="normal")
             except Exception:
                 pass
-            for _ in range(2):
-                try:
-                    fe.delete(0, "end")
-                except Exception:
-                    pass
-                try:
-                    ent = getattr(fe, "_entry", None)
-                    if ent is not None:
-                        ent.delete(0, "end")
-                        try:
-                            ent.insert(0, "")
-                        except Exception:
-                            pass
-                except Exception:
-                    pass
             try:
-                # 部分 CTk 版本用 placeholder 状态，重置一次
-                fe.configure(placeholder_text="🔍 搜索节点")
+                fe.delete(0, "end")
             except Exception:
                 pass
-        self.filter_text = ""
+            try:
+                ent = getattr(fe, "_entry", None)
+                if ent is not None:
+                    ent.delete(0, "end")
+            except Exception:
+                pass
+        # 3) 恢复完整列表
         try:
-            # 恢复完整分组列表
             self._last_refresh_ts = 0
             self._suspend_ui_refresh = False
             self._refreshing_list = False
@@ -10104,7 +10152,7 @@ class App(ctk.CTk):
         except Exception as ex:
             try:
                 n = self._fill_tree_nodes(list(self.nodes or []))
-                self.log("操作：已清除搜索（回退刷新 %d）" % n)
+                self.log("操作：已清除搜索（回退 %d）" % n)
             except Exception:
                 try:
                     self.log("操作：清除搜索失败：%s" % ex)
