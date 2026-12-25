@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.31.7"
+APP_VERSION = "0.31.8"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -6202,19 +6202,34 @@ class App(ctk.CTk):
 
         def rebuild_names():
             key_by_name.clear()
-            names = []
+            items = []
             for n in self._nodes_in_group(src_g.get()):
                 label = self._node_label_short(n)
                 try:
                     key = node_key(n)
                 except Exception:
                     key = label
-                base, idx = label, 1
-                while label in key_by_name:
-                    label = "%s (%d)" % (base, idx)
+                try:
+                    lat = n.get("latency")
+                    lat = int(lat) if lat is not None else None
+                except Exception:
+                    lat = None
+                if lat is not None and lat >= 0:
+                    show = "%s  ·  %dms" % (label, lat)
+                    sk = (0, lat, label.lower())
+                else:
+                    show = "%s  ·  超时" % label
+                    sk = (1, 999999, label.lower())
+                items.append((sk, show, key))
+            items.sort(key=lambda x: x[0])
+            names = []
+            for _sk, show, key in items:
+                base, idx = show, 1
+                while show in key_by_name:
+                    show = "%s (%d)" % (base, idx)
                     idx += 1
-                names.append(label)
-                key_by_name[label] = key
+                names.append(show)
+                key_by_name[show] = key
             return names
 
         names0 = rebuild_names()
@@ -6358,8 +6373,9 @@ class App(ctk.CTk):
     def open_chain_proxy_dialog(self):
         win = ctk.CTkToplevel(self)
         win.title("链式代理")
-        win.geometry("480x360")
+        win.geometry("500x430")
         try:
+            win.minsize(480, 400)
             win.transient(self)
             win.grab_set()
         except Exception:
@@ -6368,7 +6384,7 @@ class App(ctk.CTk):
         ctk.CTkLabel(win, text="链式代理", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w", padx=16, pady=(12, 2))
         ctk.CTkLabel(
             win,
-            text="路径：本机 → 前置 → 落地(出口)。分组/节点均为下拉选择（可滚动）。",
+            text="路径：本机 → 前置 → 落地(出口)。节点按延迟排序并显示 ms（超时排最后）。",
             font=("Microsoft YaHei UI", 11),
             text_color=("gray40", "gray60"),
         ).pack(anchor="w", padx=16)
@@ -6381,22 +6397,37 @@ class App(ctk.CTk):
             groups = ["全部"]
 
         def build_node_maps(gname):
-            names, key_by_name = [], {}
+            """显示名称含延迟；按 ms 升序，超时/未测排最后（仍可选）。"""
+            items = []
             for n in self._nodes_in_group(gname):
                 label = self._node_label_short(n)
                 try:
                     key = node_key(n)
                 except Exception:
                     key = label
-                base, idx = label, 1
-                while label in key_by_name:
-                    label = "%s (%d)" % (base, idx)
+                try:
+                    lat = n.get("latency")
+                    lat = int(lat) if lat is not None else None
+                except Exception:
+                    lat = None
+                if lat is not None and lat >= 0:
+                    show = "%s  ·  %dms" % (label, lat)
+                    sort_key = (0, lat, label.lower())
+                else:
+                    show = "%s  ·  超时" % label
+                    sort_key = (1, 999999, label.lower())
+                items.append((sort_key, show, key))
+            items.sort(key=lambda x: x[0])
+            names, key_by_name = [], {}
+            for _sk, show, key in items:
+                base, idx = show, 1
+                while show in key_by_name:
+                    show = "%s (%d)" % (base, idx)
                     idx += 1
-                names.append(label)
-                key_by_name[label] = key
+                names.append(show)
+                key_by_name[show] = key
             return names, key_by_name
 
-        # —— 前置 ——
         ctk.CTkLabel(win, text="前置节点", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", padx=16, pady=(4, 2))
         pre_row = ctk.CTkFrame(win, fg_color="transparent")
         pre_row.pack(fill="x", padx=16)
@@ -6409,7 +6440,7 @@ class App(ctk.CTk):
             if k == (ch.get("pre_key") or ""):
                 pre_pick = lb
                 break
-        pre_n = self._compact_combo(win, pre_names or ["（无节点）"], width=440, height=12, current=pre_pick)
+        pre_n = self._compact_combo(win, pre_names or ["（无节点）"], width=460, height=12, current=pre_pick)
         pre_n.pack(anchor="w", padx=16, pady=4, fill="x")
 
         def on_pre_group(*_):
@@ -6427,7 +6458,6 @@ class App(ctk.CTk):
         except Exception:
             pass
 
-        # —— 落地 ——
         ctk.CTkLabel(win, text="落地节点（出口）", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", padx=16, pady=(8, 2))
         exit_row = ctk.CTkFrame(win, fg_color="transparent")
         exit_row.pack(fill="x", padx=16)
@@ -6448,7 +6478,7 @@ class App(ctk.CTk):
             if k == ek:
                 exit_pick = lb
                 break
-        exit_n = self._compact_combo(win, exit_names or ["（无节点）"], width=440, height=12, current=exit_pick)
+        exit_n = self._compact_combo(win, exit_names or ["（无节点）"], width=460, height=12, current=exit_pick)
         exit_n.pack(anchor="w", padx=16, pady=4, fill="x")
 
         def on_exit_group(*_):
@@ -6515,10 +6545,11 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
-        bf = ctk.CTkFrame(win, fg_color="transparent")
-        bf.pack(fill="x", padx=16, pady=12)
-        ctk.CTkButton(bf, text="保存", width=100, fg_color="#2563EB", command=on_ok).pack(side="right", padx=6)
-        ctk.CTkButton(bf, text="取消", width=100, command=win.destroy).pack(side="right")
+        bf = ctk.CTkFrame(win, fg_color="transparent", height=48)
+        bf.pack(side="bottom", fill="x", padx=16, pady=14)
+        bf.pack_propagate(False)
+        ctk.CTkButton(bf, text="保存", width=110, height=32, fg_color="#2563EB", command=on_ok).pack(side="right", padx=6)
+        ctk.CTkButton(bf, text="取消", width=110, height=32, command=win.destroy).pack(side="right")
 
 
     def open_custom_config_dialog(self):
@@ -10650,27 +10681,42 @@ class App(ctk.CTk):
             return False
         kw = kw.lower().strip()
         proto = str(n.get("protocol") or "").lower().strip()
-        # 协议别名：只按协议精确匹配，避免 ss 命中名称/地址里的子串
+        # 协议别名 / 短写：只按协议匹配，避免 tr 命中地址里的 .tr2、名称子串
         proto_map = {
             "vless": ("vless",),
+            "vl": ("vless",),
             "vmess": ("vmess",),
+            "vm": ("vmess",),
             "trojan": ("trojan",),
+            "tr": ("trojan",),
+            "troj": ("trojan",),
             "ss": ("ss", "shadowsocks"),
             "shadowsocks": ("ss", "shadowsocks"),
             "socks": ("socks", "socks5", "socks4"),
             "hysteria2": ("hysteria2", "hy2", "hysteria"),
             "hy2": ("hysteria2", "hy2", "hysteria"),
+            "hy": ("hysteria2", "hy2", "hysteria"),
             "hysteria": ("hysteria2", "hy2", "hysteria"),
             "tuic": ("tuic",),
             "wireguard": ("wireguard", "wg"),
             "wg": ("wireguard", "wg"),
             "anytls": ("anytls",),
+            "any": ("anytls",),
             "masque": ("masque",),
         }
         if kw in proto_map:
             return proto in proto_map[kw]
         if kw == proto:
             return True
+        # 短词且为某协议前缀时，只匹配协议（避免 tr→地址 .tr2）
+        if len(kw) <= 3:
+            hit = []
+            for aliases in proto_map.values():
+                for a in aliases:
+                    if a.startswith(kw):
+                        hit.extend(aliases)
+            if hit:
+                return proto in set(hit)
         blob = "%s %s %s %s %s %s %s" % (
             n.get("name") or "",
             n.get("_label") or "",
