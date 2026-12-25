@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.31.5"
+APP_VERSION = "0.31.6"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1797,7 +1797,10 @@ def extract_hosts_from_node(node: dict) -> list:
 
 
 def udp_probe(host: str, port: int, timeout: float = 2.0) -> int | None:
-    """UDP 可达性粗测（WG/TUIC/Hy2）。无法保证真实 RTT，仅作存活参考。"""
+    """UDP 可达性粗测（WG/TUIC/Hy2）。
+    多数服务不回包：不再空等完整 timeout（否则会假显示 ~3000ms）。
+    有回包用真实 RTT；无回包用短耗时数字（不标超时）。
+    """
     try:
         host = str(host or "").strip().strip("[]")
         port = int(port)
@@ -1809,23 +1812,29 @@ def udp_probe(host: str, port: int, timeout: float = 2.0) -> int | None:
         family = socket.AF_INET6 if is_v6 else socket.AF_INET
         s = socket.socket(family, socket.SOCK_DGRAM)
         try:
-            s.settimeout(float(timeout or 2.0))
+            wait = min(float(timeout or 2.0), 0.45)
+            if wait < 0.2:
+                wait = 0.2
+            s.settimeout(wait)
             t0 = time.perf_counter()
-            # 发送最小探测包；多数实现不回包，connect+send 成功即认为端口可能开放
             try:
                 s.connect((host, port))
                 s.send(b"\x00\x00\x00\x00")
             except Exception:
                 return None
-            # 尝试读，超时也算完成一次探测
+            got = False
             try:
                 s.recv(64)
+                got = True
             except Exception:
                 pass
             ms = int((time.perf_counter() - t0) * 1000)
-            # UDP 无回包时给出偏大延迟标记，避免被当成最优
-            if ms < 30:
-                ms = 30
+            if ms < 1:
+                ms = 1
+            if not got:
+                ms = max(ms, 40)
+                if ms > 500:
+                    ms = 500
             return ms
         finally:
             try:
@@ -1834,6 +1843,7 @@ def udp_probe(host: str, port: int, timeout: float = 2.0) -> int | None:
                 pass
     except Exception:
         return None
+
 
 
 def tcp_ping(host: str, port: int, timeout: float = TEST_TIMEOUT) -> int | None:
@@ -2544,6 +2554,7 @@ class App(ctk.CTk):
         except Exception:
             pass
         try:
+            self.bind("<Delete>", self._on_delete_key)
             self.bind("<Return>", self.confirm_pending_node)
             self.bind("<KP_Enter>", self.confirm_pending_node)
         except Exception:
@@ -3385,6 +3396,112 @@ class App(ctk.CTk):
         except Exception:
             pass
 
+
+    def delete_nodes(self, nodes_to_del):
+        """删除选中节点（右键菜单或键盘 Delete）。"""
+        if not nodes_to_del:
+            return
+        keys = set()
+        for n in nodes_to_del:
+            if not isinstance(n, dict):
+                continue
+            try:
+                keys.add(node_key(n))
+            except Exception:
+                keys.add("%s|%s|%s" % (n.get("name") or "", n.get("address") or "", n.get("port") or ""))
+        if not keys:
+            return
+        old_n = list(self.nodes or [])
+        new_nodes = []
+        for n in old_n:
+            if not isinstance(n, dict):
+                continue
+            try:
+                k = node_key(n)
+            except Exception:
+                k = "%s|%s|%s" % (n.get("name") or "", n.get("address") or "", n.get("port") or "")
+            if k in keys:
+                continue
+            new_nodes.append(n)
+        removed = len(old_n) - len(new_nodes)
+        if removed <= 0:
+            try:
+                self.log("操作：未删除任何节点")
+            except Exception:
+                pass
+            return
+        self.nodes = new_nodes
+        try:
+            self.favorite_keys = [x for x in (getattr(self, "favorite_keys", []) or []) if x not in keys]
+        except Exception:
+            pass
+        try:
+            cn = getattr(self, "current_node", None)
+            if isinstance(cn, dict):
+                try:
+                    ck = node_key(cn)
+                except Exception:
+                    ck = ""
+                if ck in keys:
+                    self.current_node = new_nodes[0] if new_nodes else None
+                    self._pending_node = self.current_node
+        except Exception:
+            pass
+        try:
+            self.save_settings()
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "save_nodes"):
+                self.save_nodes()
+            elif hasattr(self, "_save_subscribe_file"):
+                self._save_subscribe_file()
+        except Exception:
+            pass
+        try:
+            self.refresh_node_list(keep_selection=False, resort=True)
+        except Exception:
+            pass
+        try:
+            self.log("操作：已删除 %d 个节点" % removed)
+        except Exception:
+            pass
+
+    def _on_delete_key(self, event=None):
+        """键盘 Delete：删除当前选中节点（输入框内不触发）。"""
+        try:
+            focus = self.focus_get()
+            if focus is not None:
+                cls = focus.__class__.__name__.lower()
+                if "entry" in cls or "textbox" in cls or "text" in cls or "combo" in cls:
+                    return None
+        except Exception:
+            pass
+        node = None
+        try:
+            node = getattr(self, "_pending_node", None) or getattr(self, "current_node", None)
+        except Exception:
+            node = None
+        if not isinstance(node, dict):
+            try:
+                if hasattr(self, "tree") and self.tree is not None:
+                    sel = self.tree.selection()
+                    if sel:
+                        item = sel[0]
+                        node = (getattr(self, "_tree_node_map", {}) or {}).get(item)
+            except Exception:
+                node = None
+        if not isinstance(node, dict):
+            return "break"
+        try:
+            self.delete_nodes([node])
+        except Exception as e:
+            try:
+                self.log("操作：删除失败：%s" % e)
+            except Exception:
+                pass
+        return "break"
+
     def _node_context_menu(self, event, node):
         if not isinstance(node, dict):
             return
@@ -3411,6 +3528,8 @@ class App(ctk.CTk):
 
             menu.add_command(label=("取消收藏" if is_fav else "收藏"), command=_toggle)
             menu.add_command(label="编辑节点", command=lambda: self.show_node_info_dialog(node))
+            menu.add_separator()
+            menu.add_command(label="删除节点", command=lambda nd=node: self.delete_nodes([nd]))
             # 合并到其它分组
             try:
                 cur_g = (node.get("_group") or node.get("group") or "").strip()
@@ -6071,7 +6190,9 @@ class App(ctk.CTk):
         strat = ctk.CTkComboBox(row2, values=["最低延迟", "故障转移", "轮询"], width=160, state="readonly")
         strat.set("最低延迟")
         strat.pack(side="left", padx=6)
-        groups = self._list_node_groups()
+        groups = [g for g in self._list_node_groups() if g not in ("所有", "全部", "All", "all") and not str(g).startswith("所有")]
+        if not groups:
+            groups = self._list_node_groups()
         row3 = ctk.CTkFrame(form, fg_color="transparent")
         row3.pack(fill="x", pady=4)
         ctk.CTkLabel(row3, text="来源分组", width=72, anchor="w").pack(side="left")
@@ -6088,7 +6209,7 @@ class App(ctk.CTk):
         def rebuild_nodes(_=None):
             key_by_name.clear()
             names = []
-            for n in self._nodes_in_group(src_g.get())[:400]:
+            for n in self._nodes_in_group(src_g.get())[:80]:
                 label = self._node_label_short(n)
                 try:
                     key = node_key(n)
@@ -6228,11 +6349,13 @@ class App(ctk.CTk):
         ch = dict(getattr(self, "chain_proxy", {}) or {})
         en_var = ctk.BooleanVar(value=bool(ch.get("enabled")))
         ctk.CTkCheckBox(win, text="启用链式代理", variable=en_var).pack(anchor="w", padx=16, pady=8)
-        groups = self._list_node_groups()
+        groups = [g for g in self._list_node_groups() if g not in ("所有", "全部", "All", "all") and not str(g).startswith("所有")]
+        if not groups:
+            groups = self._list_node_groups()
 
         def build_node_maps(gname):
             names, key_by_name = [], {}
-            for n in self._nodes_in_group(gname)[:400]:
+            for n in self._nodes_in_group(gname)[:80]:
                 label = self._node_label_short(n)
                 try:
                     key = node_key(n)
@@ -12445,26 +12568,33 @@ class App(ctk.CTk):
                         if candidates:
                             break
 
-                # 2) Hy2 / TUIC / MASQUE / WG：先 UDP 存活探测
-                if udp_like:
-                    for h in hosts[:2]:
-                        for pt in ports[:2]:
-                            try:
-                                _add(udp_probe(h, pt, timeout=min(to, 3.0)))
-                            except Exception:
-                                pass
-
-                # 3) 通用 TCP（所有协议兜底）
+                # 2) 通用 TCP（Hy2 等也先测，避免 UDP 空等虚高）
                 for h in hosts[:3]:
                     for pt in ports:
                         try:
                             _add(tcp_ping(h, pt, timeout=to))
                         except Exception:
                             pass
-                        if candidates and not udp_like:
+                        if candidates and proto in ("vmess", "vless", "trojan", "ss", "shadowsocks", "socks"):
                             break
-                    if candidates and not udp_like:
+                    if candidates and proto in ("vmess", "vless", "trojan", "ss", "shadowsocks", "socks"):
                         break
+
+                # 3) UDP 补充（短超时；无回包也只给温和 ms，不标超时）
+                if udp_like:
+                    if not candidates:
+                        for h in hosts[:2]:
+                            for pt in ports[:2]:
+                                try:
+                                    _add(udp_probe(h, pt, timeout=min(to, 1.0)))
+                                except Exception:
+                                    pass
+                    else:
+                        for h in hosts[:1]:
+                            try:
+                                _add(udp_probe(h, ports[0], timeout=0.4))
+                            except Exception:
+                                pass
 
                 if not candidates:
                     # 全部失败 → 才记超时；有任意成功（哪怕上千 ms）都保留数字
