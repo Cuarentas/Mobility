@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.31.10"
+APP_VERSION = "0.31.11"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -5724,74 +5724,75 @@ class App(ctk.CTk):
         except Exception:
             self.log("无法打开文件对话框")
             return
-        path = filedialog.askopenfilename(
-            title="导入本地节点文件",
+        # 支持一次多选；每个文件按文件名自动成组
+        paths = filedialog.askopenfilenames(
+            title="导入本地节点文件（可多选）",
             filetypes=[
                 ("节点/订阅文件", "*.txt *.yaml *.yml *.json *.conf *.list *.ini"),
                 ("全部文件", "*.*"),
             ],
         )
-        if not path:
+        if not paths:
             return
-        try:
-            raw = Path(path).read_text(encoding="utf-8", errors="ignore")
-        except Exception as e:
-            self.log("读取文件失败：%s" % e)
-            return
-        nodes = parse_nodes_any(raw)
-        if not nodes:
-            # 再试一次：仅按订阅 URI 行解析
+        if isinstance(paths, str):
+            paths = (paths,)
+        all_new = []
+        group_names = []
+        total_parsed = 0
+        for path in paths:
             try:
-                nodes = parse_subscription_content(raw)
-            except Exception:
-                nodes = []
-        if not nodes:
-            self.log("未能从文件解析出节点（支持：vmess/vless/trojan/ss/socks/hy2/tuic 等 URI、Clash YAML、JSON）")
+                raw = Path(path).read_text(encoding="utf-8", errors="ignore")
+            except Exception as e:
+                self.log("读取失败 %s：%s" % (Path(path).name, e))
+                continue
+            nodes = parse_nodes_any(raw)
+            if not nodes:
+                try:
+                    nodes = parse_subscription_content(raw)
+                except Exception:
+                    nodes = []
+            if not nodes:
+                self.log("未能解析：%s" % Path(path).name)
+                continue
+            group_name = normalize_group_name(Path(path).stem[:24], local=True)
+            for n in nodes:
+                if isinstance(n, dict):
+                    n["_group"] = group_name
+                    n["group"] = group_name
+                    n["from_local"] = True
+            all_new.extend(nodes)
+            group_names.append(group_name)
+            total_parsed += len(nodes)
+            self.log("文件「%s」→ %d 个节点（组：%s）" % (Path(path).name, len(nodes), group_name))
+        if not all_new:
+            self.log("未能从所选文件解析出任何节点")
             return
-        self.log("从文件解析到 %d 个节点" % len(nodes))
-        group_name = normalize_group_name(Path(path).stem[:24], local=True)
-        for n in nodes:
-            if isinstance(n, dict):
-                n["_group"] = group_name
-                n["group"] = group_name
-                n["from_local"] = True
-        # 保留已有分组；重复节点弹窗询问覆盖/保留
-        for n in nodes:
-            if isinstance(n, dict) and not n.get("_group") and not n.get("group"):
-                n["_group"] = "默认"
-        merged = self.merge_nodes_with_dup_policy(list(self.nodes or []), nodes, context="本地导入")
+        merged = self.merge_nodes_with_dup_policy(list(self.nodes or []), all_new, context="本地导入")
         if merged is None:
             return
         self.nodes = merged
         self.group_nodes_by_sub = True
+        focus_g = group_names[-1] if group_names else None
         try:
             if not hasattr(self, "_collapsed_groups") or not isinstance(self._collapsed_groups, set):
                 self._collapsed_groups = set()
             for n in self.nodes or []:
                 if isinstance(n, dict):
                     gg = (n.get("_group") or n.get("group") or "").strip()
-                    if gg:
+                    if gg and gg != focus_g:
                         self._collapsed_groups.add(gg)
-        except Exception:
-            pass
-        # 跳到新导入分组并展开
-        try:
-            self._selected_group_view = group_name
-            self._active_test_group = group_name
-            if not hasattr(self, "_collapsed_groups") or not isinstance(self._collapsed_groups, set):
-                self._collapsed_groups = set()
-            # 其它组折叠，新组展开
-            for n in self.nodes or []:
-                if isinstance(n, dict):
-                    gg = (n.get("_group") or n.get("group") or "").strip()
-                    if gg and gg != group_name:
-                        self._collapsed_groups.add(gg)
-            self._collapsed_groups.discard(group_name)
+            if focus_g:
+                self._collapsed_groups.discard(focus_g)
+                self._selected_group_view = focus_g
+                self._active_test_group = focus_g
         except Exception:
             pass
         self.refresh_node_list(keep_selection=False)
         self.save_settings()
-        self.log("本地导入成功：%s 个节点（组：%s，已切换到该分组）" % (len(nodes), group_name))
+        self.log(
+            "本地导入完成：%d 个文件，共 %d 个节点；分组：%s"
+            % (len(group_names), total_parsed, "、".join(group_names[:8]) + ("…" if len(group_names) > 8 else ""))
+        )
 
     def import_config_dialog(self):
         """导入：与导出对称，可选 URI列表 / Clash YAML / 软件备份JSON。"""
@@ -6380,18 +6381,21 @@ class App(ctk.CTk):
         return (n.get("name") or n.get("address") or "node")[:48]
 
 
-    def _compact_combo(self, parent, values, width=320, height=12, current=None):
-        """系统下拉框：固定可见行数；width 为像素近似，转成字符列宽。"""
+    def _compact_combo(self, parent, values, width=32, height=12, current=None):
+        """系统下拉框。width = 字符列宽（不是像素）。"""
         from tkinter import ttk
         vals = list(values) if values else ["（无）"]
-        # 约 8px/字符，并保证最小宽度
-        cols = max(10, min(56, int(width // 8)))
+        cols = int(width or 32)
+        if cols < 6:
+            cols = 6
+        if cols > 40:
+            cols = 40
         cb = ttk.Combobox(parent, values=vals, state="readonly", height=int(height or 12), width=cols)
         try:
             style = ttk.Style()
             style.configure(
                 "Mobility.TCombobox",
-                padding=4,
+                padding=3,
                 font=("Microsoft YaHei UI", 10),
             )
             cb.configure(style="Mobility.TCombobox")
@@ -6412,9 +6416,9 @@ class App(ctk.CTk):
     def open_chain_proxy_dialog(self):
         win = ctk.CTkToplevel(self)
         win.title("链式代理")
-        win.geometry("540x340")
+        win.geometry("500x320")
         try:
-            win.minsize(520, 320)
+            win.minsize(480, 300)
             win.transient(self)
             win.grab_set()
         except Exception:
@@ -6422,44 +6426,48 @@ class App(ctk.CTk):
         self._dialog_set_icon(win)
 
         body = ctk.CTkFrame(win, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=18, pady=(14, 0))
+        body.pack(fill="both", expand=True, padx=16, pady=(12, 0))
 
         ctk.CTkLabel(body, text="链式代理", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w")
         ctk.CTkLabel(
             body,
-            text="本机 → 前置 → 落地(出口)。节点按延迟排序并显示 ms。",
+            text="本机 → 前置 → 落地。节点按延迟排序。",
             font=("Microsoft YaHei UI", 11),
             text_color=("gray40", "gray60"),
-        ).pack(anchor="w", pady=(2, 10))
+        ).pack(anchor="w", pady=(2, 8))
 
         ch = dict(getattr(self, "chain_proxy", {}) or {})
         en_var = ctk.BooleanVar(value=bool(ch.get("enabled")))
         sw_row = ctk.CTkFrame(body, fg_color="transparent")
-        sw_row.pack(fill="x", pady=(0, 12))
+        sw_row.pack(fill="x", pady=(0, 10))
         ctk.CTkLabel(sw_row, text="启用链式代理", font=("Microsoft YaHei UI", 12)).pack(side="left")
         ctk.CTkSwitch(sw_row, text="", variable=en_var, width=42).pack(side="left", padx=(12, 0))
 
         groups = list(self._list_node_groups() or []) or ["全部"]
 
+        def fmt_label(n):
+            """下拉显示：截断名称，保证能看清节点 + 延迟。"""
+            name = str(n.get("name") or n.get("address") or "node").strip()
+            # 过长时保留头尾，避免只显示最后一个字母
+            if len(name) > 22:
+                name = name[:10] + "…" + name[-8:]
+            try:
+                lat = n.get("latency")
+                lat = int(lat) if lat is not None else None
+            except Exception:
+                lat = None
+            if lat is not None and lat >= 0:
+                return "%s · %dms" % (name, lat), (0, lat, name.lower())
+            return "%s · 超时" % name, (1, 999999, name.lower())
+
         def build_node_maps(gname):
             items = []
             for n in self._nodes_in_group(gname):
-                label = self._node_label_short(n)
+                show, sort_key = fmt_label(n)
                 try:
                     key = node_key(n)
                 except Exception:
-                    key = label
-                try:
-                    lat = n.get("latency")
-                    lat = int(lat) if lat is not None else None
-                except Exception:
-                    lat = None
-                if lat is not None and lat >= 0:
-                    show = "%s  ·  %dms" % (label, lat)
-                    sort_key = (0, lat, label.lower())
-                else:
-                    show = "%s  ·  超时" % label
-                    sort_key = (1, 999999, label.lower())
+                    key = show
                 items.append((sort_key, show, key))
             items.sort(key=lambda x: x[0])
             names, key_by_name = [], {}
@@ -6473,14 +6481,14 @@ class App(ctk.CTk):
             return names, key_by_name
 
         def add_node_block(title, key_attr):
-            ctk.CTkLabel(body, text=title, font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(4, 4))
-            # 同一行：分组 + 节点，避免节点条又长又扁
+            ctk.CTkLabel(body, text=title, font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(2, 4))
             row = ctk.CTkFrame(body, fg_color="transparent")
             row.pack(fill="x", pady=(0, 8))
-            ctk.CTkLabel(row, text="分组", width=36, anchor="w").pack(side="left")
-            g_cb = self._compact_combo(row, groups, width=128, height=10, current=groups[0])
-            g_cb.pack(side="left", padx=(2, 14))
-            ctk.CTkLabel(row, text="节点", width=36, anchor="w").pack(side="left")
+            ctk.CTkLabel(row, text="分组", width=32, anchor="w").pack(side="left")
+            # 分组约 8 字符宽
+            g_cb = self._compact_combo(row, groups, width=8, height=10, current=groups[0])
+            g_cb.pack(side="left", padx=(2, 10))
+            ctk.CTkLabel(row, text="节点", width=32, anchor="w").pack(side="left")
             names, keys = build_node_maps(g_cb.get())
             pick = names[0] if names else "（无节点）"
             want = ch.get(key_attr) or ""
@@ -6495,8 +6503,9 @@ class App(ctk.CTk):
                 if k == want:
                     pick = lb
                     break
-            n_cb = self._compact_combo(row, names or ["（无节点）"], width=300, height=12, current=pick)
-            n_cb.pack(side="left", padx=(2, 0), fill="x", expand=True)
+            # 节点约 35 字符宽
+            n_cb = self._compact_combo(row, names or ["（无节点）"], width=35, height=12, current=pick)
+            n_cb.pack(side="left", padx=(2, 0))
 
             def on_g(*_a, _g=g_cb, _n=n_cb, _keys=keys):
                 nm, ks = build_node_maps(_g.get())
@@ -6519,10 +6528,10 @@ class App(ctk.CTk):
 
         ctk.CTkLabel(
             body,
-            text="开启后在底部状态栏节点后显示链式信息。",
+            text="开启后在底部状态栏显示链式信息。",
             font=("Microsoft YaHei UI", 11),
             text_color=("gray40", "gray60"),
-        ).pack(anchor="w", pady=(4, 0))
+        ).pack(anchor="w", pady=(2, 0))
 
         def on_ok():
             pk = pre_keys.get(pre_n.get()) if pre_n.get() != "（无节点）" else None
@@ -6571,7 +6580,7 @@ class App(ctk.CTk):
                 pass
 
         bf = ctk.CTkFrame(win, fg_color="transparent")
-        bf.pack(side="bottom", fill="x", padx=18, pady=(8, 14))
+        bf.pack(side="bottom", fill="x", padx=16, pady=(6, 12))
         ctk.CTkButton(bf, text="保存", width=96, height=30, fg_color="#2563EB", command=on_ok).pack(side="right", padx=(8, 0))
         ctk.CTkButton(bf, text="取消", width=96, height=30, command=win.destroy).pack(side="right")
 
