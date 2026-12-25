@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.31.0"
+APP_VERSION = "0.31.1"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -6016,7 +6016,7 @@ class App(ctk.CTk):
         except Exception:
             pass
         ctk.CTkLabel(win, text="链式代理", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w", padx=16, pady=(14, 4))
-        ctk.CTkLabel(win, text="最终节点经前置节点建连（Xray dialerProxy / Mihomo dialer-proxy）", font=("Microsoft YaHei UI", 11), text_color=("gray40", "gray60")).pack(anchor="w", padx=16)
+        ctk.CTkLabel(win, text="流量：本机→前置节点→最终节点；网页看到的出口 IP 仍是最终节点", font=("Microsoft YaHei UI", 11), text_color=("gray40", "gray60")).pack(anchor="w", padx=16)
         ch = dict(getattr(self, "chain_proxy", {}) or {})
         en_var = ctk.BooleanVar(value=bool(ch.get("enabled")))
         ctk.CTkCheckBox(win, text="启用链式代理", variable=en_var).pack(anchor="w", padx=16, pady=8)
@@ -6043,9 +6043,17 @@ class App(ctk.CTk):
         def on_ok():
             self.chain_proxy = {"enabled": bool(en_var.get()), "pre_key": key_by_name.get(pre.get(), "")}
             self.save_settings()
-            self.log("链式代理：%s" % ("开启" if en_var.get() else "关闭"))
-            try: win.destroy()
-            except Exception: pass
+            self.log("操作：链式代理：%s（出口 IP 仍是最终节点）" % ("开启" if en_var.get() else "关闭"))
+            try:
+                win.destroy()
+            except Exception:
+                pass
+            if getattr(self, "is_running", False):
+                try:
+                    self.log("操作：正在热切换以应用链式配置…")
+                    Thread(target=self._restart_proxy_quick, daemon=True).start()
+                except Exception:
+                    pass
         bf = ctk.CTkFrame(win, fg_color="transparent"); bf.pack(fill="x", padx=16, pady=12)
         ctk.CTkButton(bf, text="保存", width=100, command=on_ok).pack(side="right", padx=6)
         ctk.CTkButton(bf, text="取消", width=100, command=win.destroy).pack(side="right")
@@ -14235,25 +14243,41 @@ class App(ctk.CTk):
         except Exception:
             pass
         proxy = self.node_to_mihomo_proxy(node)
-        # 链式代理
+        # 链式代理：最终节点经前置节点建连（dialer-proxy）
+        self._chain_pre_mihomo = None
         try:
             pre = self._resolve_chain_pre_node()
             if pre is not None:
-                pre_p = self.node_to_mihomo_proxy(pre)
-                if pre_p:
-                    pre_name = str(pre_p.get("name") or "chain-pre")
-                    pre_p["name"] = pre_name
-                    proxy["dialer-proxy"] = pre_name
-                    self._chain_pre_mihomo = pre_p
-                    self.log("Mihomo 链式代理已启用，前置：%s" % pre_name[:40])
+                # 前置不能与最终是同一节点
+                try:
+                    same = (node_key(pre) == node_key(node))
+                except Exception:
+                    same = False
+                if same:
+                    self.log("警告：链式前置与当前节点相同，已忽略链式")
                 else:
-                    self._chain_pre_mihomo = None
-            else:
-                self._chain_pre_mihomo = None
-        except Exception:
+                    pre_p = self.node_to_mihomo_proxy(pre)
+                    if pre_p:
+                        pre_name = "chain-pre-" + str(pre_p.get("name") or "node").strip()
+                        # 去掉可能导致 YAML/引用问题的字符
+                        pre_name = pre_name.replace(",", "_").replace("'", "").replace('"', "")[:60] or "chain-pre"
+                        pre_p["name"] = pre_name
+                        # 前置自身不能再套 dialer
+                        pre_p.pop("dialer-proxy", None)
+                        proxy["dialer-proxy"] = pre_name
+                        self._chain_pre_mihomo = pre_p
+                        self.log("操作：Mihomo 链式代理 前置[%s] → 出口[%s]" % (
+                            (pre.get("name") or "")[:30], (node.get("name") or "")[:30]
+                        ))
+        except Exception as ex:
             self._chain_pre_mihomo = None
+            try:
+                self.log("链式代理配置失败：%s" % ex)
+            except Exception:
+                pass
         # 代理名避免特殊符号导致分组引用失败
         pname = str(proxy.get("name") or "node").strip() or "node"
+        pname = pname.replace(",", "_").replace("'", "").replace('"', "")[:60] or "node"
         proxy["name"] = pname
         mode = self.proxy_mode or "规则模式"
         proto = (node.get("protocol") or "").lower()
@@ -14370,7 +14394,7 @@ class App(ctk.CTk):
                     "+.cn": ["223.5.5.5", "119.29.29.29"],
                 },
             },
-            "proxies": [proxy],
+            "proxies": ([self._chain_pre_mihomo, proxy] if getattr(self, "_chain_pre_mihomo", None) else [proxy]),
             "proxy-groups": [
                 {"name": "PROXY", "type": "select", "proxies": [pname]},
             ],
