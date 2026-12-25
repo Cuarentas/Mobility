@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.31.8"
+APP_VERSION = "0.31.9"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -3206,6 +3206,14 @@ class App(ctk.CTk):
                 left_s, text="节点: 无", font=("Microsoft YaHei UI", 11), anchor="w"
             )
             self.status_node_label.pack(side="left")
+            self.status_chain_label = ctk.CTkLabel(
+                left_s,
+                text="",
+                font=("Microsoft YaHei UI", 11, "bold"),
+                text_color=("#7C3AED", "#C4B5FD"),
+                anchor="w",
+            )
+            self.status_chain_label.pack(side="left", padx=(10, 0))
             # 兼容旧代码引用（不再显示）
             self.status_route_label = None
             self.status_speed_label = None
@@ -3397,6 +3405,24 @@ class App(ctk.CTk):
             pass
 
 
+
+    def get_tree_selected_nodes(self):
+        """节点栏多选：返回当前选中的节点列表。"""
+        nodes = []
+        tree = getattr(self, "node_tree", None)
+        if tree is None:
+            return nodes
+        try:
+            sel = tree.selection()
+        except Exception:
+            sel = ()
+        m = getattr(self, "_tree_iid_node", {}) or {}
+        for iid in sel:
+            n = m.get(iid)
+            if isinstance(n, dict):
+                nodes.append(n)
+        return nodes
+
     def delete_nodes(self, nodes_to_del):
         """删除选中节点（右键菜单或键盘 Delete）。"""
         if not nodes_to_del:
@@ -3468,7 +3494,7 @@ class App(ctk.CTk):
             pass
 
     def _on_delete_key(self, event=None):
-        """键盘 Delete：删除当前选中节点（输入框内不触发）。"""
+        """键盘 Delete：删除节点栏多选/当前节点（输入框内不触发）。"""
         try:
             focus = self.focus_get()
             if focus is not None:
@@ -3477,24 +3503,19 @@ class App(ctk.CTk):
                     return None
         except Exception:
             pass
-        node = None
+        nodes = []
         try:
-            node = getattr(self, "_pending_node", None) or getattr(self, "current_node", None)
+            nodes = self.get_tree_selected_nodes()
         except Exception:
-            node = None
-        if not isinstance(node, dict):
-            try:
-                if hasattr(self, "tree") and self.tree is not None:
-                    sel = self.tree.selection()
-                    if sel:
-                        item = sel[0]
-                        node = (getattr(self, "_tree_node_map", {}) or {}).get(item)
-            except Exception:
-                node = None
-        if not isinstance(node, dict):
+            nodes = []
+        if not nodes:
+            n = getattr(self, "_pending_node", None) or getattr(self, "current_node", None)
+            if isinstance(n, dict):
+                nodes = [n]
+        if not nodes:
             return "break"
         try:
-            self.delete_nodes([node])
+            self.delete_nodes(nodes)
         except Exception as e:
             try:
                 self.log("操作：删除失败：%s" % e)
@@ -3529,7 +3550,16 @@ class App(ctk.CTk):
             menu.add_command(label=("取消收藏" if is_fav else "收藏"), command=_toggle)
             menu.add_command(label="编辑节点", command=lambda: self.show_node_info_dialog(node))
             menu.add_separator()
-            menu.add_command(label="删除节点", command=lambda nd=node: self.delete_nodes([nd]))
+            def _do_del():
+                sel = []
+                try:
+                    sel = self.get_tree_selected_nodes()
+                except Exception:
+                    sel = []
+                if not sel:
+                    sel = [node]
+                self.delete_nodes(sel)
+            menu.add_command(label="删除节点", command=_do_del)
             # 合并到其它分组
             try:
                 cur_g = (node.get("_group") or node.get("group") or "").strip()
@@ -3942,12 +3972,13 @@ class App(ctk.CTk):
         except Exception:
             pass
         try:
-            self.current_label.configure(text=self._chain_status_text(node))
-        except Exception:
+            self.current_label.configure(text=self._short_node_text(node))
             try:
-                self.current_label.configure(text=self._short_node_text(node))
+                self.refresh_status_bar()
             except Exception:
                 pass
+        except Exception:
+            pass
         try:
             ch = dict(getattr(self, "chain_proxy", {}) or {})
             if ch.get("enabled"):
@@ -6373,31 +6404,36 @@ class App(ctk.CTk):
     def open_chain_proxy_dialog(self):
         win = ctk.CTkToplevel(self)
         win.title("链式代理")
-        win.geometry("500x430")
+        win.geometry("520x390")
         try:
-            win.minsize(480, 400)
+            win.minsize(500, 360)
             win.transient(self)
             win.grab_set()
         except Exception:
             pass
         self._dialog_set_icon(win)
-        ctk.CTkLabel(win, text="链式代理", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w", padx=16, pady=(12, 2))
+
+        body = ctk.CTkFrame(win, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=16, pady=(12, 0))
+
+        ctk.CTkLabel(body, text="链式代理", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w")
         ctk.CTkLabel(
-            win,
-            text="路径：本机 → 前置 → 落地(出口)。节点按延迟排序并显示 ms（超时排最后）。",
+            body,
+            text="路径：本机 → 前置 → 落地(出口)。节点按延迟排序并显示 ms。",
             font=("Microsoft YaHei UI", 11),
             text_color=("gray40", "gray60"),
-        ).pack(anchor="w", padx=16)
+        ).pack(anchor="w", pady=(2, 8))
+
         ch = dict(getattr(self, "chain_proxy", {}) or {})
         en_var = ctk.BooleanVar(value=bool(ch.get("enabled")))
-        ctk.CTkCheckBox(win, text="启用链式代理", variable=en_var).pack(anchor="w", padx=16, pady=6)
+        sw_row = ctk.CTkFrame(body, fg_color="transparent")
+        sw_row.pack(fill="x", pady=(0, 8))
+        ctk.CTkLabel(sw_row, text="启用链式代理", font=("Microsoft YaHei UI", 12)).pack(side="left")
+        ctk.CTkSwitch(sw_row, text="", variable=en_var, width=42).pack(side="left", padx=(10, 0))
 
-        groups = list(self._list_node_groups() or [])
-        if not groups:
-            groups = ["全部"]
+        groups = list(self._list_node_groups() or []) or ["全部"]
 
         def build_node_maps(gname):
-            """显示名称含延迟；按 ms 升序，超时/未测排最后（仍可选）。"""
             items = []
             for n in self._nodes_in_group(gname):
                 label = self._node_label_short(n)
@@ -6428,80 +6464,55 @@ class App(ctk.CTk):
                 key_by_name[show] = key
             return names, key_by_name
 
-        ctk.CTkLabel(win, text="前置节点", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", padx=16, pady=(4, 2))
-        pre_row = ctk.CTkFrame(win, fg_color="transparent")
-        pre_row.pack(fill="x", padx=16)
-        ctk.CTkLabel(pre_row, text="分组", width=40).pack(side="left")
-        pre_g = self._compact_combo(pre_row, groups, width=160, height=10, current=groups[0])
-        pre_g.pack(side="left", padx=4)
-        pre_names, pre_keys = build_node_maps(pre_g.get())
-        pre_pick = pre_names[0] if pre_names else "（无节点）"
-        for lb, k in pre_keys.items():
-            if k == (ch.get("pre_key") or ""):
-                pre_pick = lb
-                break
-        pre_n = self._compact_combo(win, pre_names or ["（无节点）"], width=460, height=12, current=pre_pick)
-        pre_n.pack(anchor="w", padx=16, pady=4, fill="x")
+        def add_node_block(title, key_attr):
+            ctk.CTkLabel(body, text=title, font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(6, 2))
+            row = ctk.CTkFrame(body, fg_color="transparent")
+            row.pack(fill="x")
+            ctk.CTkLabel(row, text="分组", width=36).pack(side="left")
+            g_cb = self._compact_combo(row, groups, width=140, height=10, current=groups[0])
+            g_cb.pack(side="left", padx=(4, 8))
+            names, keys = build_node_maps(g_cb.get())
+            pick = names[0] if names else "（无节点）"
+            want = ch.get(key_attr) or ""
+            if key_attr == "exit_key" and not want:
+                try:
+                    cn = getattr(self, "current_node", None)
+                    if cn:
+                        want = node_key(cn)
+                except Exception:
+                    pass
+            for lb, k in keys.items():
+                if k == want:
+                    pick = lb
+                    break
+            n_cb = self._compact_combo(body, names or ["（无节点）"], width=480, height=12, current=pick)
+            n_cb.pack(anchor="w", pady=(4, 0), fill="x")
 
-        def on_pre_group(*_):
-            names, keys = build_node_maps(pre_g.get())
-            pre_keys.clear()
-            pre_keys.update(keys)
-            pre_n.configure(values=names or ["（无节点）"])
+            def on_g(*_a, _g=g_cb, _n=n_cb, _keys=keys):
+                nm, ks = build_node_maps(_g.get())
+                _keys.clear()
+                _keys.update(ks)
+                _n.configure(values=nm or ["（无节点）"])
+                try:
+                    _n.set(nm[0] if nm else "（无节点）")
+                except Exception:
+                    pass
+
             try:
-                pre_n.set(names[0] if names else "（无节点）")
+                g_cb.bind("<<ComboboxSelected>>", on_g)
             except Exception:
                 pass
+            return keys, n_cb
 
-        try:
-            pre_g.bind("<<ComboboxSelected>>", on_pre_group)
-        except Exception:
-            pass
-
-        ctk.CTkLabel(win, text="落地节点（出口）", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", padx=16, pady=(8, 2))
-        exit_row = ctk.CTkFrame(win, fg_color="transparent")
-        exit_row.pack(fill="x", padx=16)
-        ctk.CTkLabel(exit_row, text="分组", width=40).pack(side="left")
-        exit_g = self._compact_combo(exit_row, groups, width=160, height=10, current=groups[0])
-        exit_g.pack(side="left", padx=4)
-        exit_names, exit_keys = build_node_maps(exit_g.get())
-        exit_pick = exit_names[0] if exit_names else "（无节点）"
-        ek = ch.get("exit_key") or ""
-        if not ek:
-            try:
-                cn = getattr(self, "current_node", None)
-                if cn:
-                    ek = node_key(cn)
-            except Exception:
-                pass
-        for lb, k in exit_keys.items():
-            if k == ek:
-                exit_pick = lb
-                break
-        exit_n = self._compact_combo(win, exit_names or ["（无节点）"], width=460, height=12, current=exit_pick)
-        exit_n.pack(anchor="w", padx=16, pady=4, fill="x")
-
-        def on_exit_group(*_):
-            names, keys = build_node_maps(exit_g.get())
-            exit_keys.clear()
-            exit_keys.update(keys)
-            exit_n.configure(values=names or ["（无节点）"])
-            try:
-                exit_n.set(names[0] if names else "（无节点）")
-            except Exception:
-                pass
-
-        try:
-            exit_g.bind("<<ComboboxSelected>>", on_exit_group)
-        except Exception:
-            pass
+        pre_keys, pre_n = add_node_block("前置节点", "pre_key")
+        exit_keys, exit_n = add_node_block("落地节点（出口）", "exit_key")
 
         ctk.CTkLabel(
-            win,
-            text="开启后顶栏显示「前置→出口」；节点栏点选会同步为新出口。",
+            body,
+            text="开启后在底部状态栏节点后显示链式信息；节点栏点选会同步为新出口。",
             font=("Microsoft YaHei UI", 11),
             text_color=("gray40", "gray60"),
-        ).pack(anchor="w", padx=16, pady=(6, 2))
+        ).pack(anchor="w", pady=(10, 4))
 
         def on_ok():
             pk = pre_keys.get(pre_n.get()) if pre_n.get() != "（无节点）" else None
@@ -6530,8 +6541,12 @@ class App(ctk.CTk):
                 except Exception:
                     pass
             self.save_settings()
+            try:
+                self.refresh_status_bar()
+            except Exception:
+                pass
             if en_var.get():
-                self.log("操作：链式开启 — 顶栏显示「前置→出口」；节点栏点选即改出口")
+                self.log("操作：链式开启 — 状态栏显示前置→出口")
             else:
                 self.log("操作：链式代理已关闭")
             try:
@@ -6545,11 +6560,10 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
-        bf = ctk.CTkFrame(win, fg_color="transparent", height=48)
-        bf.pack(side="bottom", fill="x", padx=16, pady=14)
-        bf.pack_propagate(False)
-        ctk.CTkButton(bf, text="保存", width=110, height=32, fg_color="#2563EB", command=on_ok).pack(side="right", padx=6)
-        ctk.CTkButton(bf, text="取消", width=110, height=32, command=win.destroy).pack(side="right")
+        bf = ctk.CTkFrame(win, fg_color="transparent")
+        bf.pack(side="bottom", fill="x", padx=16, pady=(6, 14))
+        ctk.CTkButton(bf, text="保存", width=100, height=32, fg_color="#2563EB", command=on_ok).pack(side="right", padx=(8, 0))
+        ctk.CTkButton(bf, text="取消", width=100, height=32, command=win.destroy).pack(side="right")
 
 
     def open_custom_config_dialog(self):
@@ -6723,7 +6737,7 @@ class App(ctk.CTk):
             except Exception:
                 pass
             try:
-                self.current_label.configure(text=self._chain_status_text(node))
+                self.current_label.configure(text=self._short_node_text(node))
             except Exception:
                 try:
                     self.current_label.configure(text=self._short_node_text(node))
@@ -8375,6 +8389,26 @@ class App(ctk.CTk):
                 self.status_node_label.configure(text="节点: %s" % show)
             else:
                 self.status_node_label.configure(text="节点: 无")
+            try:
+                ch_lab = getattr(self, "status_chain_label", None)
+                if ch_lab is not None:
+                    ch = dict(getattr(self, "chain_proxy", {}) or {})
+                    if ch.get("enabled"):
+                        pre = self._resolve_chain_pre_node()
+                        exit_n = self._resolve_chain_exit_node() or getattr(self, "current_node", None)
+                        def _nm(x):
+                            if not isinstance(x, dict):
+                                return "?"
+                            s = str(x.get("name") or "?")
+                            return (s[:12] + "…") if len(s) > 13 else s
+                        ch_lab.configure(
+                            text="  |  链式: %s → %s" % (_nm(pre), _nm(exit_n)),
+                            text_color=("#7C3AED", "#C4B5FD"),
+                        )
+                    else:
+                        ch_lab.configure(text="")
+            except Exception:
+                pass
         except Exception:
             pass
 
