@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.31.4"
+APP_VERSION = "0.31.5"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -1905,6 +1905,72 @@ def tcp_ping(host: str, port: int, timeout: float = TEST_TIMEOUT) -> int | None:
             except Exception as e:
                 last_err = e
                 continue
+        return None
+    except Exception:
+        return None
+
+
+
+
+def tls_ping(host: str, port: int, timeout: float = 3.0, server_name: str | None = None) -> int | None:
+    """TCP + TLS 握手耗时（适合 anytls / 多数 443 TLS 入口）。成功即返回真实 ms，不因偏大改成超时。"""
+    import ssl
+    try:
+        host = str(host or "").strip().strip("[]").strip()
+        port = int(port)
+        if not host or port <= 0:
+            return None
+        timeout = float(timeout or 3.0)
+        if timeout < 1.0:
+            timeout = 1.0
+        is_v6 = ":" in host and not any(c.isalpha() for c in host.replace(":", ""))
+        if is_v6 and not has_ipv6_connectivity():
+            return None
+        try:
+            if is_v6:
+                infos = socket.getaddrinfo(host, port, socket.AF_INET6, socket.SOCK_STREAM)
+            else:
+                try:
+                    infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+                except Exception:
+                    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except Exception:
+            return None
+        sni = (server_name or host or "").strip() or host
+        for info in (infos or [])[:2]:
+            s = None
+            ss = None
+            try:
+                af, socktype, proto, _c, sa = info
+                s = socket.socket(af, socktype, proto)
+                s.settimeout(timeout)
+                t0 = time.perf_counter()
+                s.connect(sa)
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                try:
+                    ctx.set_alpn_protocols(["h2", "http/1.1"])
+                except Exception:
+                    pass
+                ss = ctx.wrap_socket(s, server_hostname=sni)
+                ms = int((time.perf_counter() - t0) * 1000)
+                if ms < 0:
+                    ms = 0
+                return ms
+            except Exception:
+                continue
+            finally:
+                try:
+                    if ss is not None:
+                        ss.close()
+                except Exception:
+                    pass
+                try:
+                    if s is not None:
+                        s.close()
+                except Exception:
+                    pass
         return None
     except Exception:
         return None
@@ -12327,51 +12393,84 @@ class App(ctk.CTk):
                     p0 = int(node.get("port") or 0)
                 except Exception:
                     p0 = 0
-                # MASQUE / Hy2 / TUIC 默认 443
-                if p0 <= 0 and proto in ("masque", "hysteria2", "hy2", "tuic", "hysteria"):
+                if p0 <= 0 and proto in ("masque", "hysteria2", "hy2", "tuic", "hysteria", "anytls"):
                     p0 = 443
                 hosts = extract_hosts_from_node(node)
                 if not hosts:
-                    # 兜底：address 非内网也试
                     addr = str(node.get("address") or node.get("ip") or "").strip().strip("[]")
                     if addr and not is_private_ip(addr):
                         hosts = [addr]
                 if not hosts or p0 <= 0:
                     return i, None
                 to = float(timeout) if timeout else 3.0
-                if to > 4.0:
-                    to = 4.0
+                if to > 5.0:
+                    to = 5.0
                 if to < 1.5:
                     to = 1.5
-                # MASQUE 稍放宽
-                if proto == "masque" and to < 3.0:
-                    to = 3.0
-                ms = None
+                # 高延迟协议放宽，但仍返回真实 ms，绝不因偏大改成超时
+                udp_like = proto in ("masque", "hysteria2", "hy2", "tuic", "wireguard", "wg", "anytls", "hysteria")
+                tls_like = proto in ("anytls", "trojan", "vless", "vmess") or (p0 in (443, 8443, 2053, 2083, 2087, 2096))
+                if udp_like or tls_like:
+                    if to < 4.0:
+                        to = 4.0
                 ports = [p0]
                 if proto == "masque":
                     for extra in (443, 8443):
                         if extra not in ports:
                             ports.append(extra)
-                # 最多试 3 个 host × 端口，先 TCP
-                for h in hosts[:3]:
-                    for pt in ports:
-                        try:
-                            ms = tcp_ping(h, pt, timeout=to)
-                        except Exception:
-                            ms = None
-                        if ms is not None:
-                            return i, int(ms)
-                # UDP 协议：TCP 失败后再 UDP 探测
-                if proto in ("masque", "hysteria2", "hy2", "tuic", "wireguard", "wg", "anytls", "hysteria"):
+                sni = str(node.get("sni") or node.get("host") or node.get("servername") or "").strip()
+                candidates = []
+
+                def _add(ms):
+                    if ms is None:
+                        return
+                    try:
+                        v = int(ms)
+                    except Exception:
+                        return
+                    if v < 0:
+                        return
+                    candidates.append(v)
+
+                # 1) anytls / TLS 类：优先 TLS 握手耗时（比纯 TCP 更接近真实可用）
+                if tls_like or proto == "anytls":
                     for h in hosts[:2]:
                         for pt in ports[:2]:
                             try:
-                                ms = udp_probe(h, pt, timeout=min(to, 2.5))
+                                _add(tls_ping(h, pt, timeout=to, server_name=sni or h))
                             except Exception:
-                                ms = None
-                            if ms is not None:
-                                return i, int(ms)
-                return i, None
+                                pass
+                            if candidates:
+                                break
+                        if candidates:
+                            break
+
+                # 2) Hy2 / TUIC / MASQUE / WG：先 UDP 存活探测
+                if udp_like:
+                    for h in hosts[:2]:
+                        for pt in ports[:2]:
+                            try:
+                                _add(udp_probe(h, pt, timeout=min(to, 3.0)))
+                            except Exception:
+                                pass
+
+                # 3) 通用 TCP（所有协议兜底）
+                for h in hosts[:3]:
+                    for pt in ports:
+                        try:
+                            _add(tcp_ping(h, pt, timeout=to))
+                        except Exception:
+                            pass
+                        if candidates and not udp_like:
+                            break
+                    if candidates and not udp_like:
+                        break
+
+                if not candidates:
+                    # 全部失败 → 才记超时；有任意成功（哪怕上千 ms）都保留数字
+                    return i, None
+                # 取最小值作为延迟（多种探测中最快的一次）
+                return i, int(min(candidates))
             except Exception:
                 return i, None
 
