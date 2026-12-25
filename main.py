@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.31.3"
+APP_VERSION = "0.31.4"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -5977,17 +5977,17 @@ class App(ctk.CTk):
     def open_policy_group_dialog(self):
         win = ctk.CTkToplevel(self)
         win.title("策略组")
-        win.geometry("520x560")
+        win.geometry("460x420")
         try:
             win.transient(self)
             win.grab_set()
         except Exception:
             pass
         self._dialog_set_icon(win)
-        ctk.CTkLabel(win, text="策略组", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w", padx=16, pady=(14, 4))
+        ctk.CTkLabel(win, text="策略组", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w", padx=16, pady=(12, 4))
         ctk.CTkLabel(
             win,
-            text="先选分组再勾选成员；启动时按策略从组内选节点。",
+            text="先选分组，再下拉选节点并「加入」；不使用长列表勾选。",
             font=("Microsoft YaHei UI", 11),
             text_color=("gray40", "gray60"),
         ).pack(anchor="w", padx=16)
@@ -5995,60 +5995,95 @@ class App(ctk.CTk):
         form.pack(fill="both", expand=True, padx=16)
         row = ctk.CTkFrame(form, fg_color="transparent")
         row.pack(fill="x", pady=4)
-        ctk.CTkLabel(row, text="组名", width=80, anchor="w").pack(side="left")
-        name_e = ctk.CTkEntry(row, width=280)
+        ctk.CTkLabel(row, text="组名", width=72, anchor="w").pack(side="left")
+        name_e = ctk.CTkEntry(row, width=260)
         name_e.pack(side="left", padx=6)
         name_e.insert(0, "策略组1")
         row2 = ctk.CTkFrame(form, fg_color="transparent")
         row2.pack(fill="x", pady=4)
-        ctk.CTkLabel(row2, text="策略", width=80, anchor="w").pack(side="left")
+        ctk.CTkLabel(row2, text="策略", width=72, anchor="w").pack(side="left")
         strat = ctk.CTkComboBox(row2, values=["最低延迟", "故障转移", "轮询"], width=160, state="readonly")
         strat.set("最低延迟")
         strat.pack(side="left", padx=6)
+        groups = self._list_node_groups()
         row3 = ctk.CTkFrame(form, fg_color="transparent")
         row3.pack(fill="x", pady=4)
-        ctk.CTkLabel(row3, text="来源分组", width=80, anchor="w").pack(side="left")
-        groups = self._list_node_groups()
-        src_g = ctk.CTkComboBox(row3, values=groups, width=220, state="readonly")
+        ctk.CTkLabel(row3, text="来源分组", width=72, anchor="w").pack(side="left")
+        src_g = ctk.CTkComboBox(row3, values=groups, width=260, state="readonly")
         src_g.set(groups[0] if groups else "全部")
         src_g.pack(side="left", padx=6)
-        ctk.CTkLabel(form, text="成员节点", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(10, 4))
-        box = ctk.CTkScrollableFrame(form, height=280)
-        box.pack(fill="both", expand=True)
-        vars_map = []
+        row4 = ctk.CTkFrame(form, fg_color="transparent")
+        row4.pack(fill="x", pady=4)
+        ctk.CTkLabel(row4, text="选择节点", width=72, anchor="w").pack(side="left")
+        node_cb = ctk.CTkComboBox(row4, values=["（无节点）"], width=260, state="readonly")
+        node_cb.pack(side="left", padx=6)
+        key_by_name = {}
 
-        def rebuild_members(_=None):
-            for child in box.winfo_children():
-                try:
-                    child.destroy()
-                except Exception:
-                    pass
-            vars_map.clear()
+        def rebuild_nodes(_=None):
+            key_by_name.clear()
+            names = []
             for n in self._nodes_in_group(src_g.get())[:400]:
                 label = self._node_label_short(n)
                 try:
                     key = node_key(n)
                 except Exception:
                     key = label
-                var = ctk.BooleanVar(value=False)
-                ctk.CTkCheckBox(box, text=label, variable=var).pack(anchor="w", pady=2)
-                vars_map.append((var, key))
+                base, idx = label, 1
+                while label in key_by_name:
+                    label = "%s (%d)" % (base, idx)
+                    idx += 1
+                names.append(label)
+                key_by_name[label] = key
+            node_cb.configure(values=names or ["（无节点）"])
+            node_cb.set(names[0] if names else "（无节点）")
 
-        src_g.configure(command=rebuild_members)
-        rebuild_members()
+        src_g.configure(command=rebuild_nodes)
+        rebuild_nodes()
+        member_keys = []
+        member_labels = []
+        ctk.CTkLabel(form, text="已选成员", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(8, 2))
+        mem_box = ctk.CTkTextbox(form, height=100)
+        mem_box.pack(fill="x")
+        mem_box.configure(state="disabled")
+
+        def refresh_mem():
+            mem_box.configure(state="normal")
+            mem_box.delete("1.0", "end")
+            mem_box.insert("1.0", "\n".join(member_labels) if member_labels else "（空）")
+            mem_box.configure(state="disabled")
+
+        def add_member():
+            lb = node_cb.get()
+            k = key_by_name.get(lb)
+            if not k:
+                return
+            if k in member_keys:
+                return
+            member_keys.append(k)
+            member_labels.append(lb)
+            refresh_mem()
+
+        def clear_members():
+            member_keys.clear()
+            member_labels.clear()
+            refresh_mem()
+
+        brow = ctk.CTkFrame(form, fg_color="transparent")
+        brow.pack(fill="x", pady=6)
+        ctk.CTkButton(brow, text="加入", width=80, command=add_member).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(brow, text="清空成员", width=80, command=clear_members).pack(side="left")
 
         def on_ok():
             name = (name_e.get() or "").strip() or "策略组"
-            keys = [k for v, k in vars_map if v.get()]
-            if not keys:
+            if not member_keys:
                 self.log("操作：策略组未选择成员")
                 return
             groups_pg = [g for g in list(getattr(self, "policy_groups", []) or []) if (g.get("name") or "") != name]
-            groups_pg.append({"name": name, "keys": keys, "strategy": strat.get() or "最低延迟"})
+            groups_pg.append({"name": name, "keys": list(member_keys), "strategy": strat.get() or "最低延迟"})
             self.policy_groups = groups_pg
             self.active_policy_group = name
             self.save_settings()
-            self.log("操作：已保存策略组「%s」（%d 节点）" % (name, len(keys)))
+            self.log("操作：已保存策略组「%s」（%d 节点）" % (name, len(member_keys)))
             try:
                 win.destroy()
             except Exception:
@@ -6109,7 +6144,7 @@ class App(ctk.CTk):
     def open_chain_proxy_dialog(self):
         win = ctk.CTkToplevel(self)
         win.title("链式代理")
-        win.geometry("500x460")
+        win.geometry("460x380")
         try:
             win.transient(self)
             win.grab_set()
@@ -15174,7 +15209,12 @@ class App(ctk.CTk):
             pass
         try:
             import time as _t
-            _t.sleep(0.08)
+            _t.sleep(0.12)
+        except Exception:
+            pass
+        # 先置为未运行，避免启动失败后仍显示「运行中」导致后续全挂
+        try:
+            self.is_running = False
         except Exception:
             pass
         try:
@@ -15184,6 +15224,19 @@ class App(ctk.CTk):
                 self.log("操作：热切换失败：%s" % ex)
             except Exception:
                 pass
+        try:
+            if not getattr(self, "is_running", False):
+                self.log("操作：热切换未成功，本地代理端口可能无进程；请再点一次「启动」或换节点")
+                try:
+                    self.after(0, self._update_start_btn_state)
+                except Exception:
+                    pass
+                try:
+                    self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal"))
+                except Exception:
+                    pass
+        except Exception:
+            pass
         try:
             self._restarting = False
             self._restarting_ts = 0
@@ -15893,6 +15946,35 @@ class App(ctk.CTk):
                     pass
         Thread(target=_run, daemon=True).start()
 
+
+    def _mark_proxy_start_failed(self, reason: str = ""):
+        try:
+            self.is_running = False
+        except Exception:
+            pass
+        try:
+            self._hot_swap = False
+            self._restarting = False
+        except Exception:
+            pass
+        if reason:
+            try:
+                self.log("操作：启动失败 — %s" % reason)
+            except Exception:
+                pass
+        try:
+            self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal"))
+        except Exception:
+            pass
+        try:
+            self.after(0, self._update_start_btn_state)
+        except Exception:
+            pass
+        try:
+            self.after(0, self.refresh_version_label)
+        except Exception:
+            pass
+
     def start_proxy(self):
         self.after(0, lambda: self.start_btn and self.start_btn.configure(state="disabled") if self.start_btn else None)
         try:
@@ -15919,7 +16001,12 @@ class App(ctk.CTk):
                 pass
         else:
             try:
-                time.sleep(0.05)
+                # 热切换：稍等端口释放，避免上一个核心未退出导致新核心起不来、后续全挂
+                time.sleep(0.15)
+                socks_p, http_p = self.get_ports()
+                if self._port_is_busy(socks_p) or self._port_is_busy(http_p):
+                    self._kill_our_core_processes()
+                    time.sleep(0.2)
             except Exception:
                 pass
         prefer_sp, prefer_hp = 10808, 10809
@@ -15977,6 +16064,7 @@ class App(ctk.CTk):
                 node = parse_link(text)
             if not node:
                 self.log("错误：请先加载订阅并选择节点（点节点后按回车确认）")
+                self.is_running = False
                 self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
                 return
 
@@ -16043,6 +16131,7 @@ class App(ctk.CTk):
                     self.log("Hysteria 配置已生成")
                 except Exception as e:
                     self.log("生成 Hysteria 配置失败：%s" % e)
+                    self.is_running = False
                     self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
                     return
                 flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
@@ -16092,6 +16181,7 @@ class App(ctk.CTk):
                 except Exception as e:
                     self.log("启动 Hysteria 失败：%s" % e)
                     self.hysteria_process = None
+                    self.is_running = False
                     self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
                     return
 
@@ -16100,6 +16190,7 @@ class App(ctk.CTk):
             sb = ensure_singbox(self.core_dir, log_fn=self.log)
             if not sb:
                 self.log("错误：找不到 sing-box 核心")
+                self.is_running = False
                 self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
                 return
             try:
@@ -16118,6 +16209,7 @@ class App(ctk.CTk):
                 self.log("sing-box 配置已生成")
             except Exception as e:
                 self.log(f"生成 sing-box 配置失败：{e}")
+                self.is_running = False
                 self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
                 return
             try:
@@ -16140,6 +16232,7 @@ class App(ctk.CTk):
                     except Exception:
                         pass
                     self.singbox_process = None
+                    self.is_running = False
                     self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
                     return
                 # 系统代理指向 sing-box mixed/http 端口
@@ -16183,6 +16276,7 @@ class App(ctk.CTk):
             mh = ensure_mihomo(self.core_dir, log_fn=self.log)
             if not mh:
                 self.log("错误：找不到 Mihomo 核心")
+                self.is_running = False
                 self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
                 return
             if getattr(self, "tun_enabled", False):
@@ -16197,6 +16291,7 @@ class App(ctk.CTk):
                 self.log("Mihomo 配置已生成")
             except Exception as e:
                 self.log("生成 Mihomo 配置失败：%s" % e)
+                self.is_running = False
                 self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
                 return
             try:
@@ -16234,6 +16329,7 @@ class App(ctk.CTk):
                     except Exception:
                         pass
                     self.mihomo_process = None
+                    self.is_running = False
                     self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
                     return
                 port_ok = False
@@ -16298,6 +16394,7 @@ class App(ctk.CTk):
             self.prepare_core()
             if not xray_exe.exists():
                 self.log("错误：找不到核心文件")
+                self.is_running = False
                 self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
                 return
 
@@ -16397,6 +16494,7 @@ class App(ctk.CTk):
                 except Exception:
                     pass
                 self.xray_process = None
+                self.is_running = False
                 self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal") if self.start_btn else None)
                 return
 
@@ -16421,6 +16519,7 @@ class App(ctk.CTk):
                     except Exception:
                         pass
                     self.xray_process = None
+                    self.is_running = False
                     self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal"))
                     return
                 try:
@@ -16460,6 +16559,7 @@ class App(ctk.CTk):
                         pass
                     self.xray_process = None
                     self.singbox_process = None
+                    self.is_running = False
                     self.after(0, lambda: self.start_btn and self.start_btn.configure(state="normal"))
                     return
                 core_name = getattr(self, "proxy_core", "Xray") or "Xray"
