@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.31.9"
+APP_VERSION = "0.31.10"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -6381,12 +6381,20 @@ class App(ctk.CTk):
 
 
     def _compact_combo(self, parent, values, width=320, height=12, current=None):
-        """系统下拉框：固定可见行数，滚动查看全部，避免 CTk 全屏长列表。"""
+        """系统下拉框：固定可见行数；width 为像素近似，转成字符列宽。"""
         from tkinter import ttk
         vals = list(values) if values else ["（无）"]
-        cb = ttk.Combobox(parent, values=vals, state="readonly", height=int(height or 12))
+        # 约 8px/字符，并保证最小宽度
+        cols = max(10, min(56, int(width // 8)))
+        cb = ttk.Combobox(parent, values=vals, state="readonly", height=int(height or 12), width=cols)
         try:
-            cb.configure(width=max(12, int(width // 8)))
+            style = ttk.Style()
+            style.configure(
+                "Mobility.TCombobox",
+                padding=4,
+                font=("Microsoft YaHei UI", 10),
+            )
+            cb.configure(style="Mobility.TCombobox")
         except Exception:
             pass
         try:
@@ -6404,9 +6412,9 @@ class App(ctk.CTk):
     def open_chain_proxy_dialog(self):
         win = ctk.CTkToplevel(self)
         win.title("链式代理")
-        win.geometry("520x390")
+        win.geometry("540x340")
         try:
-            win.minsize(500, 360)
+            win.minsize(520, 320)
             win.transient(self)
             win.grab_set()
         except Exception:
@@ -6414,22 +6422,22 @@ class App(ctk.CTk):
         self._dialog_set_icon(win)
 
         body = ctk.CTkFrame(win, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=16, pady=(12, 0))
+        body.pack(fill="both", expand=True, padx=18, pady=(14, 0))
 
         ctk.CTkLabel(body, text="链式代理", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w")
         ctk.CTkLabel(
             body,
-            text="路径：本机 → 前置 → 落地(出口)。节点按延迟排序并显示 ms。",
+            text="本机 → 前置 → 落地(出口)。节点按延迟排序并显示 ms。",
             font=("Microsoft YaHei UI", 11),
             text_color=("gray40", "gray60"),
-        ).pack(anchor="w", pady=(2, 8))
+        ).pack(anchor="w", pady=(2, 10))
 
         ch = dict(getattr(self, "chain_proxy", {}) or {})
         en_var = ctk.BooleanVar(value=bool(ch.get("enabled")))
         sw_row = ctk.CTkFrame(body, fg_color="transparent")
-        sw_row.pack(fill="x", pady=(0, 8))
+        sw_row.pack(fill="x", pady=(0, 12))
         ctk.CTkLabel(sw_row, text="启用链式代理", font=("Microsoft YaHei UI", 12)).pack(side="left")
-        ctk.CTkSwitch(sw_row, text="", variable=en_var, width=42).pack(side="left", padx=(10, 0))
+        ctk.CTkSwitch(sw_row, text="", variable=en_var, width=42).pack(side="left", padx=(12, 0))
 
         groups = list(self._list_node_groups() or []) or ["全部"]
 
@@ -6465,12 +6473,14 @@ class App(ctk.CTk):
             return names, key_by_name
 
         def add_node_block(title, key_attr):
-            ctk.CTkLabel(body, text=title, font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(6, 2))
+            ctk.CTkLabel(body, text=title, font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(4, 4))
+            # 同一行：分组 + 节点，避免节点条又长又扁
             row = ctk.CTkFrame(body, fg_color="transparent")
-            row.pack(fill="x")
-            ctk.CTkLabel(row, text="分组", width=36).pack(side="left")
-            g_cb = self._compact_combo(row, groups, width=140, height=10, current=groups[0])
-            g_cb.pack(side="left", padx=(4, 8))
+            row.pack(fill="x", pady=(0, 8))
+            ctk.CTkLabel(row, text="分组", width=36, anchor="w").pack(side="left")
+            g_cb = self._compact_combo(row, groups, width=128, height=10, current=groups[0])
+            g_cb.pack(side="left", padx=(2, 14))
+            ctk.CTkLabel(row, text="节点", width=36, anchor="w").pack(side="left")
             names, keys = build_node_maps(g_cb.get())
             pick = names[0] if names else "（无节点）"
             want = ch.get(key_attr) or ""
@@ -6485,8 +6495,8 @@ class App(ctk.CTk):
                 if k == want:
                     pick = lb
                     break
-            n_cb = self._compact_combo(body, names or ["（无节点）"], width=480, height=12, current=pick)
-            n_cb.pack(anchor="w", pady=(4, 0), fill="x")
+            n_cb = self._compact_combo(row, names or ["（无节点）"], width=300, height=12, current=pick)
+            n_cb.pack(side="left", padx=(2, 0), fill="x", expand=True)
 
             def on_g(*_a, _g=g_cb, _n=n_cb, _keys=keys):
                 nm, ks = build_node_maps(_g.get())
@@ -6509,10 +6519,10 @@ class App(ctk.CTk):
 
         ctk.CTkLabel(
             body,
-            text="开启后在底部状态栏节点后显示链式信息；节点栏点选会同步为新出口。",
+            text="开启后在底部状态栏节点后显示链式信息。",
             font=("Microsoft YaHei UI", 11),
             text_color=("gray40", "gray60"),
-        ).pack(anchor="w", pady=(10, 4))
+        ).pack(anchor="w", pady=(4, 0))
 
         def on_ok():
             pk = pre_keys.get(pre_n.get()) if pre_n.get() != "（无节点）" else None
@@ -6561,9 +6571,9 @@ class App(ctk.CTk):
                 pass
 
         bf = ctk.CTkFrame(win, fg_color="transparent")
-        bf.pack(side="bottom", fill="x", padx=16, pady=(6, 14))
-        ctk.CTkButton(bf, text="保存", width=100, height=32, fg_color="#2563EB", command=on_ok).pack(side="right", padx=(8, 0))
-        ctk.CTkButton(bf, text="取消", width=100, height=32, command=win.destroy).pack(side="right")
+        bf.pack(side="bottom", fill="x", padx=18, pady=(8, 14))
+        ctk.CTkButton(bf, text="保存", width=96, height=30, fg_color="#2563EB", command=on_ok).pack(side="right", padx=(8, 0))
+        ctk.CTkButton(bf, text="取消", width=96, height=30, command=win.destroy).pack(side="right")
 
 
     def open_custom_config_dialog(self):
