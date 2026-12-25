@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.31.11"
+APP_VERSION = "0.31.12"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -6416,9 +6416,10 @@ class App(ctk.CTk):
     def open_chain_proxy_dialog(self):
         win = ctk.CTkToplevel(self)
         win.title("链式代理")
-        win.geometry("500x320")
+        # 加高保证底部按钮完整可见
+        win.geometry("480x360")
         try:
-            win.minsize(480, 300)
+            win.minsize(460, 340)
             win.transient(self)
             win.grab_set()
         except Exception:
@@ -6443,27 +6444,53 @@ class App(ctk.CTk):
         ctk.CTkLabel(sw_row, text="启用链式代理", font=("Microsoft YaHei UI", 12)).pack(side="left")
         ctk.CTkSwitch(sw_row, text="", variable=en_var, width=42).pack(side="left", padx=(12, 0))
 
-        groups = list(self._list_node_groups() or []) or ["全部"]
+        raw_groups = list(self._list_node_groups() or []) or ["全部"]
 
-        def fmt_label(n):
-            """下拉显示：截断名称，保证能看清节点 + 延迟。"""
+        def ellipsis_mid(s, max_len):
+            s = str(s or "").strip()
+            if len(s) <= max_len:
+                return s
+            if max_len < 5:
+                return s[:max_len]
+            head = max(2, (max_len - 1) // 2)
+            tail = max_len - 1 - head
+            return s[:head] + "…" + s[-tail:]
+
+        # 分组下拉显示名（过长头…尾），映射回真实组名
+        g_show_to_real = {}
+        g_shows = []
+        for g in raw_groups:
+            show = ellipsis_mid(g, 10)
+            base, idx = show, 1
+            while show in g_show_to_real:
+                show = ellipsis_mid(g, 8) + str(idx)
+                idx += 1
+            g_show_to_real[show] = g
+            g_shows.append(show)
+
+        def fmt_node_label(n):
             name = str(n.get("name") or n.get("address") or "node").strip()
-            # 过长时保留头尾，避免只显示最后一个字母
-            if len(name) > 22:
-                name = name[:10] + "…" + name[-8:]
+            name = ellipsis_mid(name, 20)
             try:
                 lat = n.get("latency")
                 lat = int(lat) if lat is not None else None
             except Exception:
                 lat = None
             if lat is not None and lat >= 0:
-                return "%s · %dms" % (name, lat), (0, lat, name.lower())
-            return "%s · 超时" % name, (1, 999999, name.lower())
+                show = "%s · %dms" % (name, lat)
+                sk = (0, lat, name.lower())
+            else:
+                show = "%s · 超时" % name
+                sk = (1, 999999, name.lower())
+            # 整串再限制约 28 字符可视宽度
+            if len(show) > 28:
+                show = ellipsis_mid(show, 28)
+            return show, sk
 
-        def build_node_maps(gname):
+        def build_node_maps(gname_real):
             items = []
-            for n in self._nodes_in_group(gname):
-                show, sort_key = fmt_label(n)
+            for n in self._nodes_in_group(gname_real):
+                show, sort_key = fmt_node_label(n)
                 try:
                     key = node_key(n)
                 except Exception:
@@ -6474,7 +6501,7 @@ class App(ctk.CTk):
             for _sk, show, key in items:
                 base, idx = show, 1
                 while show in key_by_name:
-                    show = "%s (%d)" % (base, idx)
+                    show = "%s(%d)" % (base[:24], idx)
                     idx += 1
                 names.append(show)
                 key_by_name[show] = key
@@ -6485,11 +6512,14 @@ class App(ctk.CTk):
             row = ctk.CTkFrame(body, fg_color="transparent")
             row.pack(fill="x", pady=(0, 8))
             ctk.CTkLabel(row, text="分组", width=32, anchor="w").pack(side="left")
-            # 分组约 8 字符宽
-            g_cb = self._compact_combo(row, groups, width=8, height=10, current=groups[0])
+            g_cb = self._compact_combo(row, g_shows, width=10, height=10, current=g_shows[0])
             g_cb.pack(side="left", padx=(2, 10))
             ctk.CTkLabel(row, text="节点", width=32, anchor="w").pack(side="left")
-            names, keys = build_node_maps(g_cb.get())
+
+            def real_g():
+                return g_show_to_real.get(g_cb.get(), g_cb.get())
+
+            names, keys = build_node_maps(real_g())
             pick = names[0] if names else "（无节点）"
             want = ch.get(key_attr) or ""
             if key_attr == "exit_key" and not want:
@@ -6503,12 +6533,11 @@ class App(ctk.CTk):
                 if k == want:
                     pick = lb
                     break
-            # 节点约 35 字符宽
-            n_cb = self._compact_combo(row, names or ["（无节点）"], width=35, height=12, current=pick)
+            n_cb = self._compact_combo(row, names or ["（无节点）"], width=28, height=12, current=pick)
             n_cb.pack(side="left", padx=(2, 0))
 
             def on_g(*_a, _g=g_cb, _n=n_cb, _keys=keys):
-                nm, ks = build_node_maps(_g.get())
+                nm, ks = build_node_maps(g_show_to_real.get(_g.get(), _g.get()))
                 _keys.clear()
                 _keys.update(ks)
                 _n.configure(values=nm or ["（无节点）"])
@@ -6531,7 +6560,7 @@ class App(ctk.CTk):
             text="开启后在底部状态栏显示链式信息。",
             font=("Microsoft YaHei UI", 11),
             text_color=("gray40", "gray60"),
-        ).pack(anchor="w", pady=(2, 0))
+        ).pack(anchor="w", pady=(4, 0))
 
         def on_ok():
             pk = pre_keys.get(pre_n.get()) if pre_n.get() != "（无节点）" else None
@@ -6579,10 +6608,12 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
-        bf = ctk.CTkFrame(win, fg_color="transparent")
-        bf.pack(side="bottom", fill="x", padx=16, pady=(6, 12))
-        ctk.CTkButton(bf, text="保存", width=96, height=30, fg_color="#2563EB", command=on_ok).pack(side="right", padx=(8, 0))
-        ctk.CTkButton(bf, text="取消", width=96, height=30, command=win.destroy).pack(side="right")
+        # 底部按钮固定高度区域，避免被裁切
+        bf = ctk.CTkFrame(win, fg_color="transparent", height=52)
+        bf.pack(side="bottom", fill="x", padx=16, pady=12)
+        bf.pack_propagate(False)
+        ctk.CTkButton(bf, text="保存", width=96, height=32, fg_color="#2563EB", command=on_ok).pack(side="right", padx=(8, 0), pady=8)
+        ctk.CTkButton(bf, text="取消", width=96, height=32, command=win.destroy).pack(side="right", pady=8)
 
 
     def open_custom_config_dialog(self):
