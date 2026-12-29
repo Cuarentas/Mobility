@@ -75,7 +75,7 @@ LOG_LEVELS = ["警告", "信息", "调试"]
 LOG_LEVEL_MAP = {"警告": "warning", "信息": "info", "调试": "debug"}
 LOG_LEVEL_REV = {"warning": "警告", "info": "信息", "debug": "调试"}
 
-APP_VERSION = "0.31.12"
+APP_VERSION = "0.31.13"
 GITHUB_REPO = "Cuarentas/Mobility"
 
 
@@ -6416,22 +6416,21 @@ class App(ctk.CTk):
     def open_chain_proxy_dialog(self):
         win = ctk.CTkToplevel(self)
         win.title("链式代理")
-        # 加高保证底部按钮完整可见
-        win.geometry("480x360")
+        win.geometry("560x360")
         try:
-            win.minsize(460, 340)
+            win.minsize(540, 340)
             win.transient(self)
             win.grab_set()
         except Exception:
             pass
         self._dialog_set_icon(win)
 
-        body = ctk.CTkFrame(win, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=16, pady=(12, 0))
+        outer = ctk.CTkFrame(win, fg_color="transparent")
+        outer.pack(fill="both", expand=True, padx=16, pady=(12, 12))
 
-        ctk.CTkLabel(body, text="链式代理", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w")
+        ctk.CTkLabel(outer, text="链式代理", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w")
         ctk.CTkLabel(
-            body,
+            outer,
             text="本机 → 前置 → 落地。节点按延迟排序。",
             font=("Microsoft YaHei UI", 11),
             text_color=("gray40", "gray60"),
@@ -6439,10 +6438,14 @@ class App(ctk.CTk):
 
         ch = dict(getattr(self, "chain_proxy", {}) or {})
         en_var = ctk.BooleanVar(value=bool(ch.get("enabled")))
-        sw_row = ctk.CTkFrame(body, fg_color="transparent")
+        sw_row = ctk.CTkFrame(outer, fg_color="transparent")
         sw_row.pack(fill="x", pady=(0, 10))
         ctk.CTkLabel(sw_row, text="启用链式代理", font=("Microsoft YaHei UI", 12)).pack(side="left")
         ctk.CTkSwitch(sw_row, text="", variable=en_var, width=42).pack(side="left", padx=(12, 0))
+
+        # 表单容器：宽度由「分组+节点」行决定，按钮右缘与节点下拉对齐
+        form = ctk.CTkFrame(outer, fg_color="transparent")
+        form.pack(anchor="w")
 
         raw_groups = list(self._list_node_groups() or []) or ["全部"]
 
@@ -6456,21 +6459,20 @@ class App(ctk.CTk):
             tail = max_len - 1 - head
             return s[:head] + "…" + s[-tail:]
 
-        # 分组下拉显示名（过长头…尾），映射回真实组名
         g_show_to_real = {}
         g_shows = []
         for g in raw_groups:
-            show = ellipsis_mid(g, 10)
+            show = ellipsis_mid(g, 20)
             base, idx = show, 1
             while show in g_show_to_real:
-                show = ellipsis_mid(g, 8) + str(idx)
+                show = ellipsis_mid(g, 16) + str(idx)
                 idx += 1
             g_show_to_real[show] = g
             g_shows.append(show)
 
         def fmt_node_label(n):
             name = str(n.get("name") or n.get("address") or "node").strip()
-            name = ellipsis_mid(name, 20)
+            name = ellipsis_mid(name, 18)
             try:
                 lat = n.get("latency")
                 lat = int(lat) if lat is not None else None
@@ -6482,7 +6484,6 @@ class App(ctk.CTk):
             else:
                 show = "%s · 超时" % name
                 sk = (1, 999999, name.lower())
-            # 整串再限制约 28 字符可视宽度
             if len(show) > 28:
                 show = ellipsis_mid(show, 28)
             return show, sk
@@ -6508,11 +6509,11 @@ class App(ctk.CTk):
             return names, key_by_name
 
         def add_node_block(title, key_attr):
-            ctk.CTkLabel(body, text=title, font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(2, 4))
-            row = ctk.CTkFrame(body, fg_color="transparent")
-            row.pack(fill="x", pady=(0, 8))
+            ctk.CTkLabel(form, text=title, font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(2, 4))
+            row = ctk.CTkFrame(form, fg_color="transparent")
+            row.pack(anchor="w")
             ctk.CTkLabel(row, text="分组", width=32, anchor="w").pack(side="left")
-            g_cb = self._compact_combo(row, g_shows, width=10, height=10, current=g_shows[0])
+            g_cb = self._compact_combo(row, g_shows, width=20, height=10, current=g_shows[0])
             g_cb.pack(side="left", padx=(2, 10))
             ctk.CTkLabel(row, text="节点", width=32, anchor="w").pack(side="left")
 
@@ -6556,11 +6557,11 @@ class App(ctk.CTk):
         exit_keys, exit_n = add_node_block("落地节点（出口）", "exit_key")
 
         ctk.CTkLabel(
-            body,
+            form,
             text="开启后在底部状态栏显示链式信息。",
             font=("Microsoft YaHei UI", 11),
             text_color=("gray40", "gray60"),
-        ).pack(anchor="w", pady=(4, 0))
+        ).pack(anchor="w", pady=(10, 0))
 
         def on_ok():
             pk = pre_keys.get(pre_n.get()) if pre_n.get() != "（无节点）" else None
@@ -6608,12 +6609,11 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
-        # 底部按钮固定高度区域，避免被裁切
-        bf = ctk.CTkFrame(win, fg_color="transparent", height=52)
-        bf.pack(side="bottom", fill="x", padx=16, pady=12)
-        bf.pack_propagate(False)
-        ctk.CTkButton(bf, text="保存", width=96, height=32, fg_color="#2563EB", command=on_ok).pack(side="right", padx=(8, 0), pady=8)
-        ctk.CTkButton(bf, text="取消", width=96, height=32, command=win.destroy).pack(side="right", pady=8)
+        # 与 form 同宽，右对齐 → 右缘对齐节点下拉
+        bf = ctk.CTkFrame(form, fg_color="transparent")
+        bf.pack(fill="x", pady=(16, 0))
+        ctk.CTkButton(bf, text="保存", width=96, height=32, fg_color="#2563EB", command=on_ok).pack(side="right", padx=(8, 0))
+        ctk.CTkButton(bf, text="取消", width=96, height=32, command=win.destroy).pack(side="right")
 
 
     def open_custom_config_dialog(self):
